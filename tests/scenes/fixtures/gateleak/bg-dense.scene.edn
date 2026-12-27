@@ -1,0 +1,9 @@
+; background-only twin of tmp/ml-depth/assemble/diag/quads/biggun.scene.edn (same camera; one quad behind the camera)
+{:materials {:mesh {:lambertian [0.0 0.0 0.0]}}
+ :camera {:from [0 1.2 0] :at [0 1.5746 -0.9272] :up [0 1 0] :vfov 73.74}
+ :sky {:stops [[0.5 [0.806 0.0284 0]] [0.63 [0.6276 0.0068 0]] [0.70 [0.603 0.0039 0]] [0.88 [0.62 0.125 0]]] :intensity 1.0}
+ :render {:width 300 :height 225 :samples 16 :max-bounces 8}
+ :patches-only true
+ :objects [
+ {:shape :quad :points [[-0.1 1.1 50] [0.1 1.1 50] [0.1 1.3 50] [-0.1 1.3 50]] :material :mesh}
+ ]}

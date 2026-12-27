@@ -1,0 +1,100 @@
+#![dialect(Rust)]
+//! Paths as text (resolve, sibling, parent, file name, absolute, real), and writing files.
+
+use crate::io::error::{Error, Failure, Result};
+use std::fs;
+
+/// The working directory, "/" if it is gone.
+fn cwd() -> String {
+    std::env::current_dir().map_or("/".to_string(), |p| format!("{}", p.display()))
+}
+
+/// `name` if absolute, else under `dir` (trailing separators of `dir` dropped; an empty `dir` is the current
+/// directory).
+pub fn resolve(dir: &str, name: &str) -> String {
+    if name.starts_with('/') {
+        return name.to_string();
+    }
+    match dir.trim_end_matches('/') {
+        _ if dir.is_empty() => name.to_string(),
+        "" => format!("/{}", name),
+        d => format!("{}/{}", d, name),
+    }
+}
+
+/// `name` beside `path`.
+pub fn sibling(path: &str, name: &str) -> String {
+    path.rsplit_once('/').map_or(name.to_string(), |(dir, _)| format!("{}/{}", dir, name))
+}
+
+/// `p` under the working directory, not normalised.
+pub fn absolute(p: &str) -> String {
+    resolve(&cwd(), p)
+}
+
+/// The one path of a file, all links followed; of a file that does not exist yet, those of its directory.
+pub fn real_path(p: &str) -> String {
+    let real = |p: &str| fs::canonicalize(p).ok().map(|real| format!("{}", real.display()));
+    let abs = absolute(p);
+    real(&abs).or_else(|| real(&parent(&abs)).map(|dir| resolve(&dir, &file_name(&abs)))).unwrap_or(abs)
+}
+
+/// The directory of an absolute path.
+pub fn parent(abs: &str) -> String {
+    match abs.rfind('/') {
+        Some(0) => "/".to_string(),
+        Some(i) => abs[..i].to_string(),
+        None => ".".to_string(),
+    }
+}
+
+/// The part after the last separator.
+pub fn file_name(path: &str) -> String {
+    path.rsplit('/').next().unwrap_or(path).to_string()
+}
+
+pub fn is_file(p: &str) -> bool {
+    fs::metadata(p).is_ok_and(|m| m.is_file())
+}
+
+fn cannot_write(path: &str, why: impl std::fmt::Display) -> Error {
+    Failure(format!("cannot write {}: {}", path, why))
+}
+
+/// Something that is no plain file, as a device is: nothing can be written beside it and renamed.
+fn is_special(target: &str) -> bool {
+    fs::metadata(target).is_ok_and(|m| !m.is_file())
+}
+
+/// The file that is written first, beside `target`.
+fn part_of(target: &str) -> String {
+    format!("{}.{}.part", target, std::process::id())
+}
+
+/// Makes the directories above an output file and fails if it cannot be written: better now than after the render.
+pub fn prepare_output(path: &str) -> Result<()> {
+    let target = real_path(path);
+    if fs::metadata(&target).is_ok_and(|m| m.is_dir()) {
+        return Err(cannot_write(path, "it is a directory"));
+    }
+    if is_special(&target) {
+        return Ok(());
+    }
+    let part = part_of(&target);
+    fs::create_dir_all(parent(&target)).and_then(|_| fs::write(&part, [])).and_then(|_| fs::remove_file(&part)).map_err(|e| cannot_write(path, e))
+}
+
+/// Writes a file beside `path` and renames it, so that a failure leaves the old file as it was. Where `path` is a link to a
+/// file the link stays, and that file is replaced.
+pub fn write_file(path: &str, bytes: &[u8]) -> Result<()> {
+    let target = real_path(path);
+    if is_special(&target) {
+        return fs::write(&target, bytes).map_err(|e| cannot_write(path, e));
+    }
+    let part = part_of(&target);
+    let written = fs::write(&part, bytes).and_then(|_| fs::rename(&part, &target));
+    if written.is_err() {
+        let _ = fs::remove_file(&part);
+    }
+    written.map_err(|e| cannot_write(path, e))
+}

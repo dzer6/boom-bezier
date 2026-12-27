@@ -1,0 +1,77 @@
+//! A scene as it is described: models, placed objects and their materials.
+
+use crate::bezier::patch::Patch;
+use crate::math::placement::{ObjectSpace, Placement};
+use crate::math::sphere::Sphere;
+use crate::math::vec3::V3;
+use crate::scene::camera::Camera;
+use crate::shading::material::Material;
+use crate::shading::sky::Sky;
+
+/// A normalised model.
+pub struct Forest {
+    pub patches: Vec<Patch>,
+}
+
+/// A placed copy of scene.forests[forest].
+#[derive(Clone, Copy)]
+pub struct Body {
+    pub forest: usize,
+    pub place: Placement,
+    pub space: ObjectSpace,
+}
+
+/// What a ray can hit.
+#[derive(Clone, Copy)]
+pub enum Shape {
+    Sphere(Sphere),
+    Body(Body),
+}
+
+pub struct Object {
+    pub shape: Shape,
+    pub material: usize,
+}
+
+pub struct Scene {
+    /// each shared by all its placed copies
+    pub forests: Vec<Forest>,
+    pub objects: Vec<Object>,
+    pub materials: Vec<Material>,
+}
+
+/// A scene and how to look at it.
+pub struct Built {
+    pub name: String,
+    pub scene: Scene,
+    pub camera: Camera,
+    pub sky: Sky,
+}
+
+impl Scene {
+    pub fn new() -> Scene {
+        Scene { forests: Vec::new(), objects: Vec::new(), materials: Vec::new() }
+    }
+
+    /// Adds a normalised model; the result names it in add_body.
+    pub fn add_model(&mut self, patches: Vec<Patch>) -> usize {
+        self.forests.push(Forest { patches });
+        self.forests.len() - 1
+    }
+
+    fn add_material(&mut self, m: Material) -> usize {
+        self.materials.push(m);
+        self.materials.len() - 1
+    }
+
+    pub fn add_sphere(&mut self, center: V3, radius: f64, material: Material) {
+        let material = self.add_material(material);
+        self.objects.push(Object { shape: Shape::Sphere(Sphere { center, radius }), material });
+    }
+
+    /// Adds a copy of a model at `place`; its patterns live in `space`.
+    pub fn add_body(&mut self, forest: usize, place: Placement, space: ObjectSpace, material: Material) {
+        let material = self.add_material(material);
+        self.objects.push(Object { shape: Shape::Body(Body { forest, place, space }), material });
+    }
+}

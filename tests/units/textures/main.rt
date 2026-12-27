@@ -1,0 +1,503 @@
+#![dialect(Rust)]
+// Test of src/shading: prints textures, bumps, noise and sky colours as raw f64 bits. The sha256 of the output is expected.sha256.
+
+mod io {
+    pub mod edn;
+    pub mod error;
+    pub mod numbers;
+    pub mod jpeg;
+    pub mod paths;
+    pub mod png;
+    pub mod text;
+}
+mod math {
+    pub mod aabb;
+    pub mod lanes;
+    pub mod libm;
+    pub mod placement;
+    pub mod ray;
+    pub mod rng;
+    pub mod sphere;
+    pub mod vec3;
+}
+mod shading {
+    pub mod bump;
+    pub mod image;
+    pub mod lamps;
+    pub mod material;
+    pub mod perlin;
+    pub mod sky;
+    pub mod spec;
+    pub mod srgb;
+    pub mod texture;
+}
+
+use io::error;
+use math::libm::{acos, atan2};
+use math::placement::ObjectSpace;
+use math::rng::Stream as Strm;
+use math::sphere::Sphere;
+use shading::sky::{sky_param, Sky};
+use shading::bump::*;
+use shading::image::*;
+use shading::perlin::*;
+use shading::spec::*;
+use shading::texture::*;
+use math::vec3::{Axis, v3, V3};
+
+const SPECS: [&str; 78] = [
+    "checker:0.25:1,1,1",
+    "checker-world:1:0.9,0.9,0.9",
+    "checker:1:2,0,0",
+    "checker:1",
+    "checker:0:1,1,1",
+    "checker:-1:1,1,1",
+    "checker::1,1,1",
+    "checker:abc:1,1,1",
+    "checker:1:1,1",
+    "checker:1:1,1,x",
+    "checker:1:1,1,1,1",
+    "checker:1e0:0.5,0.25,0.125",
+    "checker:Infinity:1,1,1",
+    "checker:NaN:1,1,1",
+    "checker:1:1,1,NaN",
+    "checker: 2 :1,1,1",
+    "checker:1d:1,1,1",
+    "checker:+3:1,1,1",
+    "checker:.5:1,1,1",
+    "checker:5.:1,1,1",
+    "checker:1:-0.0,0,1",
+    "uvchecker:6:0,0.5,0.5",
+    "uvchecker:12:0.1,0.1,0.4",
+    "uvchecker:6",
+    "marble:4",
+    "marble-world:2",
+    "marble",
+    "marble:",
+    "marble:1:2",
+    "marble:0",
+    "marble:-2",
+    "marble:1e400",
+    "marble:1e-400",
+    "marble:4.5e1",
+    "foo:1",
+    "foo",
+    ":1",
+    "image",
+    "image:",
+    "image:/nope.png",
+    "image:a.png",
+    "image:a.png:2",
+    "image:a.png:0",
+    "image:a.png:-1",
+    "image:a.png:abc",
+    "image:/tmp/x:y/a.png",
+    "image::2",
+    "image:a.png:2:3",
+    "image-world:a.png:2.5",
+    "image-world:a.png",
+    "image-world:a.png:0",
+    "image-world::2",
+    "image-world:/nope.png:2",
+    "image-world:a.png:x",
+    "image-world:a.png:Infinity",
+    "image-world:b.png:1:3",
+    "grid:8",
+    "grid:8:2",
+    "grid:4:0",
+    "grid:0",
+    "grid:1025",
+    "grid:1024",
+    "grid:1",
+    "grid:x",
+    "grid:8.0",
+    "grid:8:2:3",
+    "grid:",
+    "grid:3:abc",
+    "grid-world:8:1",
+    "grid-world:8",
+    "grid-world:8:0",
+    "grid-world:8:x",
+    "grid-world:512:2",
+    "grid-world:1:1",
+    "grid-world::1",
+    "grid-world:7:0.5",
+    "grid:+5",
+    "grid:-1",
+];
+const BSPECS: [&str; 38] = [
+    "noise:6:0.5",
+    "noise:8:0.35",
+    "noise:6:0",
+    "noise:6:-1",
+    "noise:0:1",
+    "noise:6",
+    "noise:6:0.5:2",
+    "noise::1",
+    "noise:x:1",
+    "noise:1:y",
+    "noise:1:Infinity",
+    "image:a.png:0.3",
+    "image:a.png:0.3:2",
+    "image:a.png:0.3:0",
+    "image:a.png",
+    "image:a.png:x",
+    "image:/nope.png:0.3",
+    "image:a.png:-0.1:2",
+    "image-world:a.png:0.25:2.5",
+    "image-world:a.png:0.25",
+    "image-world:a.png:0.25:0",
+    "image-world:/nope.png:0.25:2",
+    "image-world:/nope.png:x:2",
+    "image-world::0.25:2",
+    "image-world:a.png:-1:2",
+    "grid:8:0.5",
+    "grid:8:0.5:3",
+    "grid:8",
+    "grid:0:0.5",
+    "grid:8:-1",
+    "grid:8:0.5:0",
+    "grid:2000:0.5",
+    "grid:x:0.5",
+    "grid:8:x",
+    "foo:1",
+    "foo",
+    "noise",
+    ":",
+];
+const ESPECS: [&str; 18] = [
+    "4,3,2",
+    "0.8,0.8,0.8",
+    "0,0,0",
+    "1,2",
+    "1,2,3,4",
+    "-1,0,0",
+    "1,-0.0,0",
+    "1e308,1,1",
+    "1.7976931348623157E308,0,0",
+    "1e400,0,0",
+    "Infinity,0,0",
+    "NaN,0,0",
+    "a,b,c",
+    ",,",
+    "1,,2",
+    " 1 , 2 , 3 ",
+    "1d,2f,3D",
+    ".5,5.,+1",
+];
+
+fn hx(x: f64) -> String { format!("{:x}", x.to_bits()) }
+
+struct Mat {
+    name: String,
+    kind: i32,
+    base: V3,
+    tex: Option<Texture>,
+    bump: Option<Bump>,
+}
+
+fn mat(name: &str, kind: i32, base: V3) -> Mat {
+    Mat { name: String::from(name), kind, base, tex: None, bump: None }
+}
+
+fn textured(name: &str, kind: i32, base: V3, tex: Texture) -> Mat {
+    Mat { tex: Some(tex), ..mat(name, kind, base) }
+}
+
+fn bumpy(name: &str, kind: i32, base: V3, bump: Bump) -> Mat {
+    Mat { bump: Some(bump), ..mat(name, kind, base) }
+}
+
+/// A picture of random bytes.
+fn noise_img(width: usize, height: usize, seed: u32) -> TexImage {
+    let mut numbers = Strm::new(seed);
+    TexImage::new(width, height, (0..width * height * 3).map(|_| (numbers.next_double() * 256.0) as u8).collect())
+}
+
+fn load_stub(path: &str) -> error::Result<TexImage> {
+    if path == "a.png" || path == "b.png" {
+        return Ok(TexImage::new(5, 3, vec![0; 45]));
+    }
+    Err(error::Failure(String::from("Can't read input file!")))
+}
+
+/// A hash (FNV) of the colours a picture has at 32 x 32 places, "-" for no picture.
+fn img_desc(image: Option<&TexImage>) -> String {
+    let Some(image) = image else { return String::from("-") };
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for k in 0..32 * 32 {
+        let colour = image.colour(((k % 32) as f64 + 0.5) / 32.0, ((k / 32) as f64 + 0.5) / 32.0, true);
+        for x in [colour.x, colour.y, colour.z] {
+            hash = (hash ^ x.to_bits()).wrapping_mul(0x100000001b3);
+        }
+    }
+    format!("#{:x}", hash)
+}
+
+const SP: [f64; 48] = [0.0,0.0,0.0, 1.0,2.0,3.0, -0.5,-0.25,-0.125, 1e-17,-1e-17,0.0, -1e-17,1e-17,-1e-17, 2.5,5.0,-2.5, 0.7,0.7,0.7, -3.0,-3.0,-3.0,
+    10.0,0.0,10.0, 0.3,-1.0,0.9, 1e5,1e5,-1e5, 0.0,1.0,0.0, 0.0,-1.0,0.0, 1.7,0.4,-0.9, -2.5,0.0,-5.0, 0.6,-0.8,0.0];
+const SUV: [f64; 28] = [0.0,0.0, 1.0,1.0, 0.5,0.5, 0.999999,0.000001, 1.0,0.0, 0.25,0.75, 0.0,1.0, 0.1,0.9, 0.3,0.3, 0.6,0.2, 0.9,0.9, 0.5,0.0, 0.0,0.5, 0.75,0.25];
+
+/// Uniform in [low, high).
+fn range(numbers: &mut Strm, low: f64, high: f64) -> f64 {
+    low + (high - low) * numbers.next_double()
+}
+
+fn make_hit(r: &mut Strm, i: usize, obj: usize, n: &mut V3) -> HitPoint {
+    let mut p = V3::ZERO;
+    let mut u = 0.0;
+    let mut v = 0.0;
+    if i < 400 {
+        p[0] = range(r, -4.0, 4.0);
+        p[1] = range(r, -4.0, 4.0);
+        p[2] = range(r, -4.0, 4.0);
+        u = r.next_double();
+        v = r.next_double();
+        let x = range(r, -1.0, 1.0);
+        let y = range(r, -1.0, 1.0);
+        let z = range(r, -1.0, 1.0);
+        let inv = 1.0 / (x * x + y * y + z * z).sqrt();
+        n[0] = x * inv;
+        n[1] = y * inv;
+        n[2] = z * inv;
+    } else {
+        let k = i - 400;
+        p[0] = SP[k * 3];
+        p[1] = SP[k * 3 + 1];
+        p[2] = SP[k * 3 + 2];
+        u = SUV[(k * 2) % 28];
+        v = SUV[(k * 2 + 1) % 28];
+        n[0] = 0.36;
+        n[1] = 0.48;
+        n[2] = 0.8;
+    }
+    if obj == 0 {
+        HitPoint { p, u, v, frame: ObjectFrame::Sphere(Sphere { center: V3::from([0.4, -0.2, 0.7]), radius: 1.3 }) }
+    } else {
+        HitPoint { p, u, v, frame: ObjectFrame::Body(ObjectSpace {
+            center: V3::from([-0.3, 0.5, 0.2]), scale: V3::splat(2.5), axes: Axis::ALL.map(|axis| axis.direction()),
+        }) }
+    }
+}
+
+/// `first`: the number of the first material, which seeds its hit points.
+fn run(perl: &Perlin, first: usize, ms: &Vec<Mat>, bump: bool) {
+    let mut mi = 0;
+    while mi < ms.len() {
+        let m = &ms[mi];
+        let mut obj = 0;
+        while obj < 2 {
+            let mut r = Strm::new(0x1234ABCDu32.wrapping_add(((first + mi) as u32) * 31).wrapping_add(obj as u32));
+            let n = 400 + 16;
+            let mut i = 0;
+            while i < n {
+                let mut nrm = V3::ZERO;
+                let h = make_hit(&mut r, i, obj, &mut nrm);
+                if bump {
+                    // the tracer bumps Lambertian (0) and Metal (1) only
+                    if let (0 | 1, Some(bump)) = (m.kind, &m.bump) {
+                        nrm = bumped(perl, bump, &h, nrm);
+                    }
+                    println!("B {} {} {} {} {} {}", m.name, obj, i, hx(nrm[0]), hx(nrm[1]), hx(nrm[2]));
+                } else {
+                    let o = m.tex.as_ref().map_or(m.base, |tex| albedo(perl, tex, m.base, &h));
+                    println!("A {} {} {} {} {} {}", m.name, obj, i, hx(o[0]), hx(o[1]), hx(o[2]));
+                }
+                i += 1;
+            }
+            obj += 1;
+        }
+        mi += 1;
+    }
+}
+
+fn main() {
+    let perl = Perlin::default_tables();
+    // ---- perlin
+    let mut l = String::from("L perm");
+    let mut i = 0;
+    while i < 8 {
+        l.push_str(&format!(" {}", perl.perm[i]));
+        i += 1;
+    }
+    println!("{} | {} {} {} {}", l, perl.perm[256], perl.perm[257], perl.perm[511], perl.perm[767]);
+    let ids = [0usize, 1, 2, 255];
+    i = 0;
+    while i < 4 {
+        let k = ids[i];
+        println!("L rv {} {} {} {}", k, hx(perl.ranvec[k].x), hx(perl.ranvec[k].y), hx(perl.ranvec[k].z));
+        i += 1;
+    }
+    let mut h: u64 = 0xcbf29ce484222325;
+    i = 0;
+    while i < perl.perm.len() {
+        h ^= perl.perm[i] as i64 as u64;
+        h = h.wrapping_mul(0x100000001b3);
+        i += 1;
+    }
+    i = 0;
+    while i < perl.ranvec.len() * 3 {
+        h ^= perl.ranvec[i / 3][i % 3].to_bits();
+        h = h.wrapping_mul(0x100000001b3);
+        i += 1;
+    }
+    println!("L hash {:x}", h);
+    let gp = [[0.1, 0.2, 0.3], [1.5, -2.25, 3.75], [-0.7, 0.9, 12.3], [100.123, -55.5, 0.001]];
+    i = 0;
+    while i < 4 {
+        let q = gp[i];
+        println!("L nt {} {}", hx(perl.noise(V3::from(q))), hx(perl.turb(V3::from(q), 7)));
+        i += 1;
+    }
+    let mut rr = Strm::new(99);
+    i = 0;
+    while i < 300 {
+        let x = range(&mut rr, -50.0, 50.0);
+        let y = range(&mut rr, -50.0, 50.0);
+        let z = range(&mut rr, -50.0, 50.0);
+        println!("L n {} {} {}", i, hx(perl.noise(v3(x, y, z))), hx(perl.turb(v3(x, y, z), 7)));
+        i += 1;
+    }
+    // ---- sphereUv
+    let su = [[0.6, 0.0, -0.8], [-0.36, 0.48, 0.8], [0.0, 1.0, 0.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [-1.0, 0.0, 0.0],
+              [0.0, 0.0, 1.0], [0.0, 0.0, -1.0], [1e-300, 0.5, -0.0], [0.3, 1.0000001, 0.2]];
+    i = 0;
+    while i < 10 {
+        let uv = sphere_uv(V3::from(su[i]));
+        println!("U {} {}", hx(uv.0), hx(uv.1));
+        i += 1;
+    }
+    // ---- textures
+    let s4 = Plane { n: v3(0.31, -0.17, 0.52), d: 0.1 };
+    let t4 = Plane { n: v3(-0.23, 0.44, 0.11), d: -0.35 };
+    let base = v3(0.8, 0.5, 0.3);
+    let mut ms: Vec<Mat> = Vec::new();
+    ms.push(mat("solid", 0, base));
+    ms.push(textured("checker", 0, base, Texture::checker(0.25, v3(0.1, 0.2, 0.3), Mapping::Object)));
+    ms.push(textured("checkerW", 0, base, Texture::checker(0.7, v3(0.9, 0.9, 0.9), Mapping::World)));
+    ms.push(textured("uvchecker", 0, base, Texture::uv_checker(6.0, v3(0.0, 0.5, 0.5))));
+    ms.push(textured("marble", 0, base, Texture::marble(4.0, Mapping::Object)));
+    ms.push(textured("marbleW", 0, base, Texture::marble(2.0, Mapping::World)));
+    ms.push(textured("marble25", 0, base, Texture::marble(25.0, Mapping::Object)));
+    ms.push(textured("image1", 0, base, Texture::image(grid_image(8), 1.0)));
+    ms.push(textured("image3", 0, base, Texture::image(grid_image(8), 3.0)));
+    ms.push(textured("imageW", 0, base, Texture::image_world(grid_image(8), 2.5)));
+    ms.push(textured("nimg2", 0, base, Texture::image(noise_img(37, 23, 777), 2.0)));
+    ms.push(textured("nimgW", 0, base, Texture::image_world(noise_img(37, 23, 777), 0.7)));
+    ms.push(textured("nimg1.5", 0, base, Texture::image(noise_img(37, 23, 777), 1.5)));
+    ms.push(textured("planar", 0, base, Texture::Planar { image: noise_img(37, 23, 777), s: s4, t: t4 }));
+    run(&perl, 0, &ms, false);
+    // number 15 as when a projective texture stood before it
+    let emissive = vec![textured("emisChecker", 3, v3(4.0, 3.0, 2.0), Texture::checker(0.5, V3::ONE, Mapping::Object))];
+    run(&perl, 15, &emissive, false);
+    // ---- bumps
+    let mut mb: Vec<Mat> = Vec::new();
+    mb.push(bumpy("noise6", 0, base, Bump::noise(6.0, 0.5)));
+    mb.push(bumpy("noise8", 0, base, Bump::noise(8.0, 0.35)));
+    mb.push(bumpy("noise0", 0, base, Bump::noise(4.0, 0.0)));
+    mb.push(bumpy("img2", 0, base, Bump::image(noise_img(37, 23, 777), 0.3, 2.0)));
+    mb.push(bumpy("imgW", 0, base, Bump::image_world(noise_img(37, 23, 777), 0.25, 2.5)));
+    mb.push(bumpy("grid1", 0, base, Bump::image(grid_image(8), 0.7, 1.0)));
+    mb.push(bumpy("gridW", 0, base, Bump::image_world(grid_image(8), 0.4, 0.3)));
+    mb.push(bumpy("img3", 0, base, Bump::image(noise_img(37, 23, 777), 1.0, 3.0)));
+    mb.push(bumpy("metal", 1, base, Bump::noise(6.0, 0.5)));
+    mb.push(bumpy("glass", 2, base, Bump::noise(6.0, 0.5)));
+    mb.push(bumpy("emis", 3, base, Bump::noise(6.0, 0.5)));
+    mb.push(mat("none", 0, base));
+    run(&perl, 0, &mb, true);
+    // ---- sky
+    let sk0 = [1.0, 1.0, 1.0, 0.5, 0.7, 1.0];
+    let sk1 = [1.0, 0.45, 0.15, 0.35, 0.05, 0.02];
+    let sk2 = [0.2, 0.3, 0.9, 0.0, 0.0, 0.1, 2.5];
+    let sk3 = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    let mut k = 0;
+    while k < 4 {
+        let mut q = Strm::new(31 + k as u32);
+        i = 0;
+        while i < 100 {
+            let dx = range(&mut q, -1.0, 1.0);
+            let dy = range(&mut q, -1.0, 1.0);
+            let dz = range(&mut q, -1.0, 1.0);
+            let tr = q.next_double();
+            let tg = q.next_double();
+            let tb = q.next_double();
+            let t = sky_param(v3(dx, dy, dz));
+            let sk: &[f64] = if k == 0 { &sk0 } else if k == 1 { &sk1 } else if k == 2 { &sk2 } else { &sk3 };
+            let sky = Sky { horizon: v3(sk[0], sk[1], sk[2]), zenith: v3(sk[3], sk[4], sk[5]),
+                            intensity: sk.get(6).copied().unwrap_or(1.0), band: [0.0, 1.0], stops: Vec::new() };
+            let o = sky.shade(t, v3(tr, tg, tb));
+            println!("K {} {} {} {} {}", k, i, hx(o[0]), hx(o[1]), hx(o[2]));
+            i += 1;
+        }
+        k += 1;
+    }
+    // ---- spec parsers
+    i = 0;
+    while i < SPECS.len() {
+        let l = SPECS[i];
+        let r = match parse_texture(l, load_stub) {
+            Ok(t) => {
+                let (kind, scale, local, c2, img) = tex_fields(&t);
+                format!("ok type={} scale={} local={} c2={},{},{} img={}", kind, hx(scale), local, hx(c2.x), hx(c2.y), hx(c2.z),
+                        img_desc(img))
+            }
+            Err(m) => format!("err {}", m),
+        };
+        println!("T [{}] {}", l, r);
+        i += 1;
+    }
+    i = 0;
+    while i < BSPECS.len() {
+        let l = BSPECS[i];
+        let r = match parse_bump(l, load_stub) {
+            Ok(b) => {
+                let (kind, scale, strength, tiles, world, img) = bump_fields(&b);
+                format!("ok type={} scale={} strength={} tiles={} world={} img={}", kind, hx(scale), hx(strength), hx(tiles), world,
+                        img_desc(img))
+            }
+            Err(m) => format!("err {}", m),
+        };
+        println!("PB [{}] {}", l, r);
+        i += 1;
+    }
+    i = 0;
+    while i < ESPECS.len() {
+        let l = ESPECS[i];
+        let r = match parse_emissive(l) {
+            Ok(c) => format!("ok {},{},{}", hx(c[0]), hx(c[1]), hx(c[2])),
+            Err(m) => format!("err {}", m),
+        };
+        println!("E [{}] {}", l, r);
+        i += 1;
+    }
+    // ---- acos / atan2 over a grid
+    let mut g = Strm::new(4711);
+    i = 0;
+    while i < 20000 {
+        let y = range(&mut g, -1.0, 1.0);
+        let x = range(&mut g, -1.0, 1.0);
+        println!("G {} {} {} {} {}", i, hx(y), hx(x), hx(acos(y)), hx(atan2(y, x)));
+        i += 1;
+    }
+}
+
+/// The kind, scale, local, second colour and image of a parsed texture; what a kind does not have is 1, false, 0 or none.
+fn tex_fields(t: &Texture) -> (i32, f64, bool, V3, Option<&TexImage>) {
+    let zero = V3::from([0.0; 3]);
+    match t {
+        Texture::Checker { size, second, mapping } => (1, *size, *mapping == Mapping::Object, *second, None),
+        Texture::UvChecker { cells, second } => (2, *cells, true, *second, None),
+        Texture::Marble { scale, mapping } => (3, *scale, *mapping == Mapping::Object, zero, None),
+        Texture::Image { image, tiles, mapping } => (4, *tiles, *mapping == Mapping::Object, zero, Some(image)),
+        Texture::Planar { image, .. } => (5, 1.0, false, zero, Some(image)),
+    }
+}
+
+/// The fields (kind ordinal, scale, strength, tiles, world, image) of a parsed bump.
+fn bump_fields(b: &Bump) -> (i32, f64, f64, f64, bool, Option<&TexImage>) {
+    match b {
+        Bump::Noise { scale, strength } => (1, *scale, *strength, 1.0, false, None),
+        Bump::Image { image, strength, tiles, mapping } => (2, 1.0, *strength, *tiles, *mapping == Mapping::World, Some(image)),
+    }
+}
+

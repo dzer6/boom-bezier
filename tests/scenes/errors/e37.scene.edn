@@ -1,0 +1,1 @@
+{:camera {:from [0 0 5] :at [0 0 0] :vfov 30} :sky {:stops [[0 [1 1 1]] [0 [1 1 1]]]} :objects []}

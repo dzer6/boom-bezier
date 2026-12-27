@@ -1,0 +1,9 @@
+;; gateleak grid N=20 S=0.15 D=15 offset 0,0
+{:materials {:mesh {:lambertian [0.0 0.0 0.0]}}
+ :camera {:from [0 0 0] :at [0 0 -15] :up [0 1 0] :vfov 30}
+ :sky {:stops [[0.0 [0.6 0.0 0]] [1.0 [0.6 0.0 0]]] :intensity 1.0}
+ :render {:width 200 :height 200 :samples 4 :max-bounces 0}
+ :patches-only true
+ :objects [
+ {:shape :quad :points [[-0.1 -0.1 100] [0.1 -0.1 100] [0.1 0.1 100] [-0.1 0.1 100]] :material :mesh}
+ ]}

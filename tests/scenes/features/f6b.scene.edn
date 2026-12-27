@@ -1,0 +1,7 @@
+{:camera {:from [0 1.5 7] :at [0 0 0] :vfov 40}
+ :sky {:horizon [1 1 1] :zenith [0.5 0.7 1.0] :intensity 1.2}
+ :materials {:m {:lambertian [0.7 0.3 0.2]} :g {:metal [0.8 0.8 0.9] :fuzz 0.1}}
+ :patches-only true
+ :objects [
+{:shape :loft :sections [[[-1 -1 0] [-1 -0.5 0] [-1 0.5 0] [-1 1 0]] [[-1 -1 1] [-1 -0.5 1] [-1 0.5 1.4] [-1 1 1]] [[-1 -1 2.2] [-1 -0.5 2.5] [-1 0.5 2.5] [-1 1 2.5]]] :at [0 0 -1] :rotate [0 40 0] :material :m}
+]}

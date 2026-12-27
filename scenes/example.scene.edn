@@ -1,0 +1,14 @@
+;; small.scene.edn
+{:camera {:from [13 2 4] :at [0 0 0] :vfov 20 :aperture 0.1 :focus 20}
+
+ :render {:width 480 :height 240 :samples 16 :max-bounces 50 :seed 42}
+
+ :materials {:ground {:lambertian [0.5 0.5 0.5]}
+             :rock   {:lambertian [0.8 0.3 0.2]}
+             :steel  {:metal [0.8 0.8 0.9] :fuzz 0.05}
+             :light  {:emissive [1 0.9 0.8] :intensity 4}}
+
+ :objects [{:sphere {:center [0 -1000 0] :radius 1000} :material :ground}
+           {:shape :box :size [1 1 1] :at [-3 1 0] :material :rock}
+           {:shape :cylinder :r 0.8 :h 2 :capped true :at [3 0 0] :material :steel}
+           {:shape :box :size [2 0.05 0.25] :at [0 4 -2] :material :light}]}

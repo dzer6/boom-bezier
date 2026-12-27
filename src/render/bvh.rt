@@ -1,0 +1,269 @@
+//! The scene's tree (a bounding volume hierarchy): every node has up to four boxes, tested at
+//! once. Its items are the spheres, and the parts of each body's patches LEVEL quadtree levels down.
+//! Built by the binned surface-area heuristic (16 bins, longest centroid axis). The numbers behind these choices are in
+//! docs/engine-choices.md, "One tree, four wide".
+
+use crate::math::aabb::{Aabb, AabbX4};
+use crate::math::lanes::RayX4;
+use crate::math::libm::max;
+use crate::render::packed::{cell_box, Contents, Packed, Quarters};
+use crate::scene::world::Shape;
+
+const BINS: usize = 16;
+const MAX_DEPTH: usize = 200;
+/// How many quadtree levels below a whole patch its items are (flat parts above that are items too).
+pub const LEVEL: usize = 2;
+
+/// One BVH node: up to four boxes, tested at once, and what each holds.
+#[derive(Clone, Copy)]
+pub struct BvhNode {
+    boxes: AabbX4,
+    children: [Below; 4],
+}
+
+#[derive(Clone, Copy)]
+enum Below {
+    Nothing,
+    Item(BvhItem),
+    Node(u32),
+}
+
+/// One item: a part of a body's patch, or a whole sphere (whose patch and part are unused).
+#[derive(Clone, Copy)]
+pub struct BvhItem {
+    pub object: u32,
+    pub patch: u32,
+    pub part: u32,
+}
+
+pub struct Bvh {
+    /// the root first
+    pub nodes: Vec<BvhNode>,
+    pub depth: usize,
+    pub item_count: usize,
+}
+
+/// The parts of the tree a ray still has to visit, each with the t where the ray enters it; the nearest is on top.
+pub struct Walk {
+    pending: Vec<(Below, f64)>,
+}
+
+impl Walk {
+    pub fn new() -> Walk {
+        Walk { pending: Vec::new() }
+    }
+
+    /// Starts over at the root.
+    pub fn start(&mut self, t_min: f64) {
+        self.pending.clear();
+        self.pending.push((Below::Node(0), t_min));
+    }
+
+    /// The next item the ray enters within `reach`, the nearest child of every node first.
+    /// `reach` may shrink from call to call.
+    pub fn next_item(&mut self, tree: &Bvh, ray: &RayX4, t_min: f64, reach: f64) -> Option<BvhItem> {
+        while let Some((below, entry)) = self.pending.pop() {
+            if entry > reach {
+                continue;
+            }
+            match below {
+                Below::Nothing => {}
+                Below::Item(item) => return Some(item),
+                Below::Node(node) => {
+                    let node = &tree.nodes[node as usize];
+                    let entries = node.boxes.entry(ray, t_min, reach);
+                    let bottom = self.pending.len();
+                    for k in 0..4 {
+                        if entries[k] < f64::INFINITY {
+                            self.push(bottom, node.children[k], entries[k]);
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// Adds a child of one node, whose other children lie from `bottom` on, the farthest first.
+    fn push(&mut self, bottom: usize, child: Below, entry: f64) {
+        let mut at = self.pending.len();
+        self.pending.push((child, entry));
+        while at > bottom && self.pending[at - 1].1 < entry {
+            self.pending.swap(at - 1, at);
+            at -= 1;
+        }
+    }
+}
+
+/// The parts `levels` levels below this one, in order, or flat parts above that.
+fn parts_below(s: &Packed, part: u32, levels: usize, out: &mut Vec<u32>) {
+    match s.parts[part as usize].contents {
+        Contents::Split(Quarters { first, .. }) if levels > 0 => (first..first + 4).for_each(|quarter| parts_below(s, quarter, levels - 1, out)),
+        _ => out.push(part),
+    }
+}
+
+/// A BVH item with its world box.
+struct Entry {
+    item: BvhItem,
+    bounds: Aabb,
+}
+
+/// The items of the scene in object order.
+fn items_of(s: &Packed) -> Vec<Entry> {
+    // per patch, shared by every instance of it
+    let parts: Vec<Vec<(u32, Aabb)>> = s.surfaces.iter().map(|surface| {
+        let mut parts = Vec::new();
+        parts_below(s, surface.root, LEVEL, &mut parts);
+        parts.into_iter().map(|part| (part, cell_box(&surface.patch, s.parts[part as usize].cell))).collect()
+    }).collect();
+    let mut entries = Vec::new();
+    let mut add = |object: usize, patch: usize, part: u32, bounds: Aabb| {
+        let bounds = rounded(bounds);
+        // a NaN box (a model with a NaN control point) holds no surface; kept, it would make every box
+        // above it NaN and hide the whole scene from every ray
+        if !(bounds.min.is_nan() || bounds.max.is_nan()) {
+            entries.push(Entry { item: BvhItem { object: object as u32, patch: patch as u32, part }, bounds });
+        }
+    };
+    for (object, o) in s.objects.iter().enumerate() {
+        match o.shape {
+            Shape::Sphere(sphere) => add(object, 0, 0, sphere.bounds()),
+            Shape::Body(body) => for patch in s.forests[body.forest].clone() {
+                for (part, bounds) in &parts[patch] {
+                    add(object, patch, *part, body.place.world_box(bounds));
+                }
+            },
+        }
+    }
+    entries
+}
+
+/// The box a little larger, so that rounding loses nothing.
+fn rounded(world: Aabb) -> Aabb {
+    let magnitude = max(world.min.map(f64::abs).largest(), world.max.map(f64::abs).largest());
+    world.padded(1e-6 * world.diagonal() + 1e-9 * magnitude + 1e-12)
+}
+
+/// What some of the items add up to in the surface-area heuristic: their box and their number.
+#[derive(Clone, Copy, Default)]
+struct Bin {
+    bounds: Option<Aabb>,
+    count: usize,
+}
+
+impl Bin {
+    fn with(self, other: Bin) -> Bin {
+        let bounds = match (self.bounds, other.bounds) {
+            (Some(a), Some(b)) => Some(a.union(&b)),
+            (a, b) => a.or(b),
+        };
+        Bin { bounds, count: self.count + other.count }
+    }
+
+    /// The expected work of testing these items: the chance to get here times their number.
+    fn cost(&self) -> f64 {
+        self.bounds.map_or(0.0, |b| b.area()) * self.count as f64
+    }
+}
+
+/// The running sums of the bins.
+fn sums<'a>(bins: impl Iterator<Item = &'a Bin>) -> Vec<Bin> {
+    let mut sum = Bin::default();
+    bins.map(|&bin| {
+        sum = sum.with(bin);
+        sum
+    }).collect()
+}
+
+/// Reorders `order` (indices of entries) into the two halves of the cheapest split between BINS equal slices of the
+/// longest axis of the centres, and returns the size of the first; half of them when no split separates anything.
+fn split(entries: &[Entry], order: &mut [usize]) -> usize {
+    let middle = order.len() / 2;
+    let around = Aabb::of(order.iter().map(|&k| entries[k].bounds.centre()));
+    let axis = around.longest_axis().index();
+    let length = around.extent()[axis];
+    if !(length > 0.0) {
+        return middle;
+    }
+    let scale = BINS as f64 / length;
+    let bin_of = |k: usize| (((entries[k].bounds.centre()[axis] - around.min[axis]) * scale) as usize).min(BINS - 1);
+    let mut bins = [Bin::default(); BINS];
+    for &k in order.iter() {
+        let bin = &mut bins[bin_of(k)];
+        *bin = bin.with(Bin { bounds: Some(entries[k].bounds), count: 1 });
+    }
+    // split i has the bins 0..=i on its left and the other BINS - 1 - i on its right
+    let (left, right) = (sums(bins.iter()), sums(bins.iter().rev()));
+    let costs = (0..BINS - 1).map(|i| (i, left[i], right[BINS - 2 - i]))
+        .filter(|(_, l, r)| l.count > 0 && r.count > 0)
+        .map(|(i, l, r)| (i, l.cost() + r.cost()))
+        .filter(|(_, cost)| *cost < f64::INFINITY);
+    match costs.min_by(|a, b| a.1.total_cmp(&b.1)) {
+        Some((cheapest, _)) => partition(order, |k| bin_of(k) <= cheapest),
+        None => middle,
+    }
+}
+
+/// Moves the indices that are `first` to the front (their order decides later halvings); returns their number.
+fn partition(order: &mut [usize], first: impl Fn(usize) -> bool) -> usize {
+    let (mut front, mut back) = (0, order.len());
+    while front < back {
+        if first(order[front]) {
+            front += 1;
+        } else {
+            back -= 1;
+            order.swap(front, back);
+        }
+    }
+    front
+}
+
+/// The tree under construction.
+struct Builder<'a> {
+    entries: &'a [Entry],
+    tree: Bvh,
+}
+
+impl Builder<'_> {
+    fn bounds(&self, part: &[usize]) -> Aabb {
+        part.iter().fold(Aabb::EMPTY, |bounds, &k| bounds.union(&self.entries[k].bounds))
+    }
+
+    /// The node over the entries of `order`: the part with the largest box is split until there are four parts.
+    fn node(&mut self, order: &mut [usize], depth: usize) -> u32 {
+        self.tree.depth = self.tree.depth.max(depth);
+        let mut parts = vec![(self.bounds(order), order)];
+        while parts.len() < 4 {
+            let splittable = (0..parts.len()).filter(|&k| parts[k].1.len() > 1);
+            let Some(largest) = splittable.max_by(|&a, &b| parts[a].0.area().total_cmp(&parts[b].0.area())) else { break };
+            let (_, part) = parts.remove(largest);
+            let first = if depth >= MAX_DEPTH { part.len() / 2 } else { split(self.entries, part) };
+            let (left, right) = part.split_at_mut(first);
+            parts.push((self.bounds(left), left));
+            parts.push((self.bounds(right), right));
+        }
+        let boxes: Vec<Aabb> = parts.iter().map(|part| part.0).collect();
+        // the children come after their node
+        let node = self.tree.nodes.len();
+        self.tree.nodes.push(BvhNode { boxes: AabbX4::of(&boxes), children: [Below::Nothing; 4] });
+        for (k, (_, part)) in parts.into_iter().enumerate() {
+            let child = match part {
+                [] => Below::Nothing,
+                [entry] => Below::Item(self.entries[*entry].item),
+                _ => Below::Node(self.node(part, depth + 1)),
+            };
+            self.tree.nodes[node].children[k] = child;
+        }
+        node as u32
+    }
+}
+
+pub fn build(s: &Packed) -> Bvh {
+    let entries = items_of(s);
+    let mut order: Vec<usize> = (0..entries.len()).collect();
+    let tree = Bvh { nodes: Vec::new(), depth: 0, item_count: entries.len() };
+    let mut builder = Builder { entries: &entries, tree };
+    builder.node(&mut order, 1);
+    builder.tree
+}

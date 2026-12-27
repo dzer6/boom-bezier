@@ -1,0 +1,164 @@
+//! `Aabb`, the axis-aligned box of every gate (quadtree nodes, the scene BVH), and the exact ray/box test, four at a time.
+
+use crate::math::lanes::{F64x4, RayX4, V3x4};
+use crate::math::libm::{max, min};
+use crate::math::vec3::{Axis, V3};
+use std::simd::cmp::SimdPartialOrd;
+use std::simd::{Mask, Select};
+
+const PAD_REL: f64 = 1e-6;
+const PAD_ABS: f64 = 1e-12;
+
+/// A box from `min` to `max` (faces inclusive).
+#[derive(Clone, Copy)]
+pub struct Aabb {
+    pub min: V3,
+    pub max: V3,
+}
+
+impl Aabb {
+    /// The empty box, ready to grow.
+    pub const EMPTY: Aabb = Aabb { min: V3::splat(f64::INFINITY), max: V3::splat(f64::NEG_INFINITY) };
+
+    /// The box around the points.
+    pub fn of(points: impl IntoIterator<Item = V3>) -> Aabb {
+        points.into_iter().fold(Aabb::EMPTY, Aabb::including)
+    }
+
+    /// The box grown to hold the point.
+    pub fn including(self, p: V3) -> Aabb {
+        self.union(&Aabb { min: p, max: p })
+    }
+
+    pub fn extent(&self) -> V3 {
+        self.max - self.min
+    }
+
+    /// The first of the longest axes.
+    pub fn longest_axis(&self) -> Axis {
+        (-self.extent()).least_axis()
+    }
+
+    pub fn diagonal(&self) -> f64 {
+        self.extent().length()
+    }
+
+    pub fn centre(&self) -> V3 {
+        0.5 * (self.min + self.max)
+    }
+
+    /// The box larger by `pad` on every side.
+    pub fn padded(&self, pad: f64) -> Aabb {
+        Aabb { min: self.min - V3::splat(pad), max: self.max + V3::splat(pad) }
+    }
+
+    /// The box a little larger on every side, so rounding never loses a surface on its faces.
+    pub fn widened(&self) -> Aabb {
+        self.padded(PAD_REL * self.diagonal() + PAD_ABS)
+    }
+
+    /// The box around both.
+    pub fn union(&self, o: &Aabb) -> Aabb {
+        Aabb { min: self.min.zip(o.min, min), max: self.max.zip(o.max, max) }
+    }
+
+    /// The surface area, 2 (xy + yz + zx).
+    pub fn area(&self) -> f64 {
+        let size = self.extent();
+        2.0 * (size.x * size.y + size.y * size.z + size.z * size.x)
+    }
+}
+
+/// Up to four boxes, tested at once.
+#[derive(Clone, Copy)]
+pub struct AabbX4 {
+    min: V3x4,
+    max: V3x4,
+}
+
+impl AabbX4 {
+    /// The boxes (at most four); no ray enters a missing one.
+    pub fn of(boxes: &[Aabb]) -> AabbX4 {
+        let four: [Aabb; 4] = std::array::from_fn(|k| boxes.get(k).copied().unwrap_or(Aabb::EMPTY));
+        AabbX4 { min: V3x4::of(four.map(|b| b.min)), max: V3x4::of(four.map(|b| b.max)) }
+    }
+
+    /// The t where the ray enters each box within [t_min, t_max] (t_min when it starts inside), or infinity when it never
+    /// does.
+    pub fn entry(&self, ray: &RayX4, t_min: f64, t_max: f64) -> [f64; 4] {
+        let (o, inv) = (ray.origin, ray.inv_dir);
+        let t_min = F64x4::splat(t_min);
+        let x = SlabX4::new(self.min.x, self.max.x, o.x, inv.x);
+        let y = SlabX4::new(self.min.y, self.max.y, o.y, inv.y);
+        let z = SlabX4::new(self.min.z, self.max.z, o.z, inv.z);
+        let enter = later(later(later(t_min, x.near), y.near), z.near);
+        let leave = sooner(sooner(sooner(F64x4::splat(t_max), x.far), y.far), z.far);
+        let outside = (x.inside & y.inside & z.inside).select(t_min, F64x4::splat(f64::INFINITY));
+        enter.simd_le(leave).select(enter, outside).to_array()
+    }
+}
+
+/// The t range between the two faces of one axis, for four boxes, and whether the origin lies between the faces.
+struct SlabX4 {
+    near: F64x4,
+    far: F64x4,
+    inside: Mask<i64, 4>,
+}
+
+impl SlabX4 {
+    /// A ray parallel to the faces gives infinities, or a NaN for a face it lies in; `later` and `sooner` pass over that.
+    fn new(low: F64x4, high: F64x4, origin: F64x4, inv: F64x4) -> SlabX4 {
+        let (a, b) = ((low - origin) * inv, (high - origin) * inv);
+        let backward = inv.simd_lt(F64x4::splat(0.0));
+        SlabX4 { near: backward.select(b, a), far: backward.select(a, b), inside: origin.simd_ge(low) & origin.simd_le(high) }
+    }
+}
+
+/// The larger of each two; `t` where `other` is a NaN.
+fn later(t: F64x4, other: F64x4) -> F64x4 {
+    other.simd_gt(t).select(other, t)
+}
+
+/// The smaller of each two; `t` where `other` is a NaN.
+fn sooner(t: F64x4, other: F64x4) -> F64x4 {
+    other.simd_lt(t).select(other, t)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::math::lanes::tests::rays;
+    use crate::math::ray::Ray;
+    use crate::math::vec3::v3;
+
+    /// `AabbX4::entry` for one box, face by face.
+    fn entry(b: &Aabb, ray: &Ray, t_min: f64, t_max: f64) -> f64 {
+        let (mut enter, mut leave, mut inside) = (t_min, t_max, true);
+        for axis in Axis::ALL.map(Axis::index) {
+            let (low, high, origin, dir) = (b.min[axis], b.max[axis], ray.origin[axis], ray.dir[axis]);
+            let between = low <= origin && origin <= high;
+            inside &= between;
+            if dir != 0.0 {
+                let faces = [low, high].map(|face| (face - origin) * ray.inv_dir[axis]);
+                (enter, leave) = (max(enter, min(faces[0], faces[1])), min(leave, max(faces[0], faces[1])));
+            } else if !between {
+                leave = f64::NEG_INFINITY;
+            }
+        }
+        if enter <= leave { enter } else if inside { t_min } else { f64::INFINITY }
+    }
+
+    #[test]
+    fn four_boxes_like_one() {
+        let boxes = [(V3::splat(-1.0), V3::ONE), (v3(-1.0, 0.3, -1.0), v3(1.0, 0.3, 1.0)), (V3::ONE, V3::splat(3.0))]
+            .map(|(min, max)| Aabb { min, max });
+        let four = AabbX4::of(&boxes);
+        for ray in rays() {
+            let entries = four.entry(&RayX4::new(&ray), 1e-3, 5.0);
+            for (k, b) in boxes.iter().enumerate() {
+                assert!(entries[k] == entry(b, &ray, 1e-3, 5.0));
+            }
+            assert!(entries[3] == f64::INFINITY);
+        }
+    }
+}

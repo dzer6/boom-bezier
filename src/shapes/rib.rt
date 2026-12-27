@@ -1,0 +1,527 @@
+//! The patches of a RenderMan .rib file (Patch and PatchMesh). Errors exit with 1.
+
+use crate::bezier::patch::Patch;
+use crate::io::error::{fail, Result};
+use crate::io::numbers::{double_str, is_decimal, split_sign, parse_double};
+use crate::io::text::is_blank;
+use crate::math::libm;
+use crate::math::vec3::{v3, V3};
+use crate::shapes::groups::Groups;
+
+/// A statement argument: number, quoted string or [ numbers ].
+#[derive(Clone, Drop)]
+enum Arg {
+    Num(f64),
+    Str(String),
+    Arr(Vec<f64>),
+    /// a list of strings, which no supported statement reads
+    Strings,
+}
+
+/// A keyword and its arguments, up to the next keyword.
+struct Stmt {
+    keyword: String,
+    line: usize,
+    args: Vec<Arg>,
+}
+
+/// One direction of RiBasis: the change to Bézier control points and the step between patches of a mesh.
+#[derive(Clone, Copy)]
+struct Basis {
+    to_bezier: M4,
+    step: i64,
+}
+
+/// The attribute state AttributeBegin/End saves: colour, surface and the u and v bases.
+#[derive(Clone, Drop)]
+struct Attr {
+    colour: V3,
+    surface: String,
+    u: Basis,
+    v: Basis,
+}
+
+/// The two kinds of block that save state.
+#[derive(Clone, Copy, PartialEq)]
+enum Block {
+    Attribute,
+    Transform,
+}
+
+impl Block {
+    fn begin(self) -> &'static str {
+        match self {
+            Block::Attribute => "AttributeBegin",
+            Block::Transform => "TransformBegin",
+        }
+    }
+}
+
+/// An open AttributeBegin / TransformBegin with the state it restores.
+#[derive(Clone, Drop)]
+struct Scope {
+    block: Block,
+    line: usize,
+    ctm: M4,
+    attr: Attr,
+}
+
+/// RiPatchMesh's wrap mode of one direction.
+#[derive(Clone, Copy, PartialEq)]
+enum Wrap {
+    Periodic,
+    Nonperiodic,
+}
+
+/// One direction of a patch mesh: the point count and the wrap mode.
+#[derive(Clone, Copy)]
+struct MeshAxis {
+    n: usize,
+    wrap: Wrap,
+}
+
+impl MeshAxis {
+    /// Point `i` of this direction (periodic meshes wrap around).
+    fn index(self, i: usize) -> usize {
+        if self.wrap == Wrap::Periodic { i % self.n } else { i }
+    }
+}
+
+fn rib_err<T>(line: usize, m: &str) -> Result<T> {
+    fail(format!("line {}: {}", line, m))
+}
+
+fn rib_delim(c: char) -> bool {
+    is_blank(c) || matches!(c, '#' | '[' | ']' | '"')
+}
+
+#[derive(Clone, Drop)]
+enum TokKind {
+    Keyword(String),
+    Str(String),
+    /// the word as written (for errors) and its value
+    Number(String, f64),
+    Open,
+    Close,
+}
+
+#[derive(Clone, Drop)]
+struct Tok {
+    kind: TokKind,
+    line: usize,
+}
+
+impl Tok {
+    /// the token as the errors quote it
+    fn text(&self) -> &str {
+        match &self.kind {
+            TokKind::Keyword(s) | TokKind::Str(s) | TokKind::Number(s, _) => s,
+            TokKind::Open => "[",
+            TokKind::Close => "]",
+        }
+    }
+}
+
+type Chars<'a> = std::iter::Peekable<std::str::Chars<'a>>;
+
+fn tokenize(text: &str) -> Result<Vec<Tok>> {
+    let mut out = Vec::new();
+    let mut line = 1;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        let kind = match c {
+            '\n' => {
+                line += 1;
+                continue;
+            }
+            '#' => {
+                while chars.next_if(|&c| c != '\n').is_some() {}
+                continue;
+            }
+            c if is_blank(c) => continue,
+            '[' => TokKind::Open,
+            ']' => TokKind::Close,
+            '"' => TokKind::Str(quoted(&mut chars, line)?),
+            c => word(c, &mut chars, line)?,
+        };
+        out.push(Tok { kind, line });
+    }
+    Ok(out)
+}
+
+/// The string after its opening quote.
+fn quoted(chars: &mut Chars, line: usize) -> Result<String> {
+    let mut out = String::new();
+    loop {
+        match chars.next() {
+            None => return rib_err(line, "unterminated string"),
+            Some('"') => return Ok(out),
+            Some('\n') => return rib_err(line, "unterminated string (line break inside it)"),
+            Some('\\') => out.push(match chars.next() {
+                Some('n') => '\n',
+                Some('t') => '\t',
+                Some(c) => c,
+                None => '\\',
+            }),
+            Some(c) => out.push(c),
+        }
+    }
+}
+
+/// The keyword or number that starts with `first`.
+fn word(first: char, chars: &mut Chars, line: usize) -> Result<TokKind> {
+    let mut word = String::from(first);
+    while let Some(c) = chars.next_if(|&c| !rib_delim(c)) {
+        word.push(c);
+    }
+    if first.is_alphabetic() || first == '_' {
+        return Ok(TokKind::Keyword(word));
+    }
+    match parse_double(&word).filter(|_| is_decimal(split_sign(&word).1)) {
+        Some(value) => Ok(TokKind::Number(word, value)),
+        None => rib_err(line, &format!("unexpected token '{}'", word)),
+    }
+}
+
+/// The list whose '[' is on line `open`, through its ']': all numbers, or all strings.
+fn list(it: &mut std::iter::Peekable<std::slice::Iter<Tok>>, open: usize) -> Result<Arg> {
+    let mut vals: Vec<f64> = Vec::new();
+    let mut strings = false;
+    loop {
+        let Some(v) = it.next() else { return rib_err(open, "unterminated '['") };
+        match v.kind {
+            TokKind::Close => return Ok(if strings { Arg::Strings } else { Arg::Arr(vals) }),
+            TokKind::Number(_, value) if !strings => vals.push(value),
+            TokKind::Str(_) if vals.is_empty() => strings = true,
+            _ => return rib_err(v.line, &format!("only numbers are allowed inside [ ], found '{}'", v.text())),
+        }
+    }
+}
+
+fn parse_stmts(t: &[Tok]) -> Result<Vec<Stmt>> {
+    let mut out: Vec<Stmt> = Vec::new();
+    let mut it = t.iter().peekable();
+    while let Some(head) = it.next() {
+        let TokKind::Keyword(keyword) = &head.kind else {
+            return rib_err(head.line, &format!("expected a statement keyword, found '{}'", head.text()));
+        };
+        let mut args: Vec<Arg> = Vec::new();
+        while let Some(tk) = it.next_if(|tk| !matches!(tk.kind, TokKind::Keyword(_))) {
+            match &tk.kind {
+                TokKind::Number(_, value) => args.push(Arg::Num(*value)),
+                TokKind::Str(s) => args.push(Arg::Str(s.clone())),
+                TokKind::Open => args.push(list(&mut it, tk.line)?),
+                _ => return rib_err(tk.line, "unexpected ']'"),
+            }
+        }
+        out.push(Stmt { keyword: keyword.clone(), line: head.line, args });
+    }
+    Ok(out)
+}
+
+type M4 = [[f64; 4]; 4];
+
+fn identity() -> M4 {
+    std::array::from_fn(|i| std::array::from_fn(|j| if i == j { 1.0 } else { 0.0 }))
+}
+
+/// a * b, each entry summed over k = 0..3 in order from +0.0.
+fn mul(a: &M4, b: &M4) -> M4 {
+    std::array::from_fn(|i| std::array::from_fn(|j| (0..4).fold(0.0, |acc, k| acc + a[i][k] * b[k][j])))
+}
+
+/// The 4x4 matrix of 16 values given row-major in RIB's row-vector convention.
+fn transposed(a: &[f64; 16]) -> M4 {
+    std::array::from_fn(|r| std::array::from_fn(|c| a[c * 4 + r]))
+}
+
+fn translation(V3 { x, y, z }: V3) -> M4 {
+    [[1.0, 0.0, 0.0, x], [0.0, 1.0, 0.0, y], [0.0, 0.0, 1.0, z], [0.0, 0.0, 0.0, 1.0]]
+}
+
+fn scaling(V3 { x, y, z }: V3) -> M4 {
+    [[x, 0.0, 0.0, 0.0], [0.0, y, 0.0, 0.0], [0.0, 0.0, z, 0.0], [0.0, 0.0, 0.0, 1.0]]
+}
+
+/// The rotation by `degrees` about an axis of any length above 0.
+fn rotation(degrees: f64, axis: V3) -> M4 {
+    let V3 { x, y, z } = axis.direction();
+    let angle = libm::to_radians(degrees);
+    let (s, c) = libm::sin_cos(angle);
+    let t = 1.0 - c;
+    [
+        [t * x * x + c, t * x * y - s * z, t * x * z + s * y, 0.0],
+        [t * x * y + s * z, t * y * y + c, t * y * z - s * x, 0.0],
+        [t * x * z - s * y, t * y * z + s * x, t * z * z + c, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ]
+}
+
+/// The basis change from a RIB basis to Bézier control points.
+fn basis_matrix(name: &str) -> Option<M4> {
+    match name {
+        "bezier" => Some(identity()),
+        "b-spline" => Some([
+            [1.0 / 6.0, 4.0 / 6.0, 1.0 / 6.0, 0.0],
+            [0.0, 4.0 / 6.0, 2.0 / 6.0, 0.0],
+            [0.0, 2.0 / 6.0, 4.0 / 6.0, 0.0],
+            [0.0, 1.0 / 6.0, 4.0 / 6.0, 1.0 / 6.0],
+        ]),
+        "catmull-rom" => Some([
+            [0.0, 1.0, 0.0, 0.0],
+            [-1.0 / 6.0, 1.0, 1.0 / 6.0, 0.0],
+            [0.0, 1.0 / 6.0, 1.0, -1.0 / 6.0],
+            [0.0, 0.0, 1.0, 0.0],
+        ]),
+        _ => None,
+    }
+}
+
+/// p moved by the affine matrix m.
+fn transform(m: &M4, p: V3) -> V3 {
+    let row = |r: usize| V3::from_slice(&m[r]).dot(p) + m[r][3];
+    v3(row(0), row(1), row(2))
+}
+
+/// The RIB interpreter state: transform stack, current transform and attributes, output groups.
+struct Interp {
+    stack: Vec<Scope>,
+    ctm: M4,
+    attr: Attr,
+    /// keyed by surface and colour (the same when its bits are: -0 is not +0), first-insertion order
+    groups: Groups<(String, [u64; 3])>,
+}
+
+fn arg_text(s: &Stmt, i: usize) -> Result<String> {
+    if let Some(Arg::Str(x)) = s.args.get(i) {
+        return Ok(x.clone());
+    }
+    rib_err(s.line, &format!("{} needs a quoted string as argument {}", s.keyword, i + 1))
+}
+
+fn arg_count(s: &Stmt, i: usize) -> Result<i64> {
+    if let Some(&Arg::Num(d)) = s.args.get(i) {
+        if d == d.round() && d >= 1.0 && d <= libm::INT_MAX as f64 {
+            return Ok(d as i64);
+        }
+    }
+    rib_err(s.line, &format!("{} needs a positive integer as argument {}", s.keyword, i + 1))
+}
+
+fn arg_wrap(s: &Stmt, i: usize) -> Result<Wrap> {
+    let w = arg_text(s, i)?;
+    match w.as_str() {
+        "periodic" => Ok(Wrap::Periodic),
+        "nonperiodic" => Ok(Wrap::Nonperiodic),
+        _ => rib_err(s.line, &format!("expected \"periodic\" or \"nonperiodic\", got \"{}\"", w)),
+    }
+}
+
+/// The N numbers of a statement, loose or in one [ ].
+fn values<const N: usize>(s: &Stmt) -> Result<[f64; N]> {
+    let list = match s.args.as_slice() {
+        [Arg::Arr(list)] if list.len() == N => list.clone(),
+        args if args.len() == N => args.iter().map(|arg| match arg {
+            Arg::Num(x) => Ok(*x),
+            _ => rib_err(s.line, &format!("{} expects numbers", s.keyword)),
+        }).collect::<Result<Vec<f64>>>()?,
+        _ => return rib_err(s.line, &format!("{} needs {} numbers", s.keyword, N)),
+    };
+    Ok(std::array::from_fn(|k| list[k]))
+}
+
+/// The P, Pw and Cs parameters of a patch (the last one of each name); others are ignored.
+#[derive(Default)]
+struct PatchParams<'a> {
+    p: Option<&'a [f64]>,
+    pw: Option<&'a [f64]>,
+    cs: Option<&'a [f64]>,
+}
+
+fn rib_params(s: &Stmt, from: usize) -> Result<PatchParams> {
+    let mut out = PatchParams::default();
+    for i in (from..s.args.len()).step_by(2) {
+        let name = match &s.args[i] {
+            Arg::Str(n) => n,
+            _ => return rib_err(s.line, &format!("expected a parameter name as argument {}", i + 1)),
+        };
+        let value = match s.args.get(i + 1) {
+            Some(Arg::Arr(value)) => value,
+            Some(Arg::Strings) if !["P", "Pw", "Cs"].contains(&name.as_str()) => continue,
+            _ => return rib_err(s.line, &format!("parameter '{}' needs a [ ] value", name)),
+        };
+        match name.as_str() {
+            "P" => out.p = Some(value),
+            "Pw" => out.pw = Some(value),
+            "Cs" => out.cs = Some(value),
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
+impl Interp {
+    fn pop(&mut self, s: &Stmt, block: Block) -> Result<Scope> {
+        if !self.stack.last().is_some_and(|f| f.block == block) {
+            return rib_err(s.line, &format!("{} without matching {}", s.keyword, block.begin()));
+        }
+        Ok(self.stack.pop().unwrap())
+    }
+
+    fn execute(&mut self, s: &Stmt) -> Result<()> {
+        match s.keyword.as_str() {
+            "WorldBegin" | "Identity" => self.ctm = identity(),
+            "AttributeBegin" => self.begin(s, Block::Attribute),
+            "TransformBegin" => self.begin(s, Block::Transform),
+            "AttributeEnd" => {
+                let f = self.pop(s, Block::Attribute)?;
+                self.ctm = f.ctm;
+                self.attr = f.attr;
+            }
+            "TransformEnd" => self.ctm = self.pop(s, Block::Transform)?.ctm,
+            "Translate" => self.concat(translation(values(s)?.into())),
+            "Scale" => self.concat(scaling(values(s)?.into())),
+            "Rotate" => {
+                let [degrees, x, y, z] = values(s)?;
+                let axis = v3(x, y, z);
+                if axis.length() == 0.0 {
+                    return rib_err(s.line, "Rotate axis must be non-zero");
+                }
+                self.concat(rotation(degrees, axis));
+            }
+            "Transform" => self.ctm = transposed(&values(s)?),
+            "ConcatTransform" => self.concat(transposed(&values(s)?)),
+            "Color" => self.attr.colour = values(s)?.into(),
+            "Surface" => self.attr.surface = arg_text(s, 0)?,
+            "Basis" => {
+                if s.args.len() != 4 {
+                    return rib_err(s.line, "Basis needs 4 arguments: ubasis ustep vbasis vstep");
+                }
+                self.attr.u = basis(s, 0)?;
+                self.attr.v = basis(s, 2)?;
+            }
+            "Patch" => {
+                let ty = arg_text(s, 0)?;
+                let params = rib_params(s, 1)?;
+                if ty == "bicubic" {
+                    let single = MeshAxis { n: 4, wrap: Wrap::Nonperiodic };
+                    self.emit(s, single, single, &params)?;
+                }
+            }
+            "PatchMesh" => {
+                let ty = arg_text(s, 0)?;
+                let u = MeshAxis { n: arg_count(s, 1)? as usize, wrap: arg_wrap(s, 2)? };
+                let v = MeshAxis { n: arg_count(s, 3)? as usize, wrap: arg_wrap(s, 4)? };
+                let params = rib_params(s, 5)?;
+                if ty == "bicubic" {
+                    self.emit(s, u, v, &params)?;
+                }
+            }
+            // what would move or add patches, and is not read
+            "Skew" | "MotionBegin" | "ReadArchive" | "ObjectBegin" | "ObjectInstance" => {
+                return rib_err(s.line, &format!("{} is not supported", s.keyword));
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// RiConcatTransform: `m` applies before the current transform.
+    fn concat(&mut self, m: M4) {
+        self.ctm = mul(&self.ctm, &m);
+    }
+
+    fn begin(&mut self, s: &Stmt, block: Block) {
+        self.stack.push(Scope { block, line: s.line, ctm: self.ctm, attr: self.attr.clone() });
+    }
+
+    /// Every patch of a (mesh) grid in the Bézier basis, transformed, into the group of its surface and colour.
+    fn emit(&mut self, s: &Stmt, u: MeshAxis, v: MeshAxis, params: &PatchParams) -> Result<()> {
+        let grid = rib_grid(s, params, u.n, v.n)?;
+        let colour = match params.cs {
+            Some(cs) if cs.len() == 3 => V3::from_slice(cs),
+            _ => self.attr.colour,
+        };
+        let u_starts = starts(s, u, self.attr.u.step)?;
+        let v_starts = starts(s, v, self.attr.v.step)?;
+        let (cu, cv, ctm) = (self.attr.u.to_bezier, self.attr.v.to_bezier, self.ctm);
+        let patches = self.groups.group((self.attr.surface.clone(), colour.to_array().map(f64::to_bits)));
+        for &u0 in &u_starts {
+            for &v0 in &v_starts {
+                patches.push(convert(&grid, u, v, u0, v0, &cu, &cv).map(|p| transform(&ctm, p)));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Basis argument `i` (a name) and its step.
+fn basis(s: &Stmt, i: usize) -> Result<Basis> {
+    let to_bezier = match &s.args[i] {
+        Arg::Str(name) => basis_matrix(name),
+        _ => None,
+    };
+    let Some(to_bezier) = to_bezier else {
+        return rib_err(s.line, &format!("Basis argument {} must be \"bezier\", \"b-spline\" or \"catmull-rom\"", i + 1));
+    };
+    Ok(Basis { to_bezier, step: arg_count(s, i + 1)? })
+}
+
+fn starts(s: &Stmt, axis: MeshAxis, step: i64) -> Result<Vec<usize>> {
+    let (n, step) = (axis.n, step as usize);
+    let count = if axis.wrap == Wrap::Periodic {
+        if n % step != 0 {
+            return rib_err(s.line, &format!("periodic count {} is not a multiple of step {}", n, step));
+        }
+        n / step
+    } else {
+        if n < 4 || (n - 4) % step != 0 {
+            return rib_err(s.line, &format!("count {} does not fit step {} (needs n >= 4 and n-4 divisible by step)", n, step));
+        }
+        (n - 4) / step + 1
+    };
+    Ok((0..count).map(|k| k * step).collect())
+}
+
+/// The nu x nv points of a patch (mesh) from its P or Pw values, u running fastest.
+fn rib_grid(s: &Stmt, params: &PatchParams, nu: usize, nv: usize) -> Result<Vec<V3>> {
+    let (name, values, size) = match (params.p, params.pw) {
+        (Some(p), None) => ("P", p, 3),
+        (None, Some(pw)) => ("Pw", pw, 4),
+        (None, None) => return rib_err(s.line, &format!("{} has no P or Pw", s.keyword)),
+        (Some(_), Some(_)) => return rib_err(s.line, &format!("{} has both P and Pw", s.keyword)),
+    };
+    let points = nu * nv;
+    if values.len() != size * points {
+        return rib_err(s.line, &format!("expected {} values for {} ({} points), got {}", size * points, name, points, values.len()));
+    }
+    if let Some(w) = values.chunks(size).filter_map(|point| point.get(3)).find(|&&w| w != 1.0) {
+        return rib_err(s.line, &format!("rational Pw with w={} is not supported (only w=1)", double_str(*w)));
+    }
+    Ok(values.chunks(size).map(V3::from_slice).collect())
+}
+
+/// The Bézier patch of the 4x4 window at (u0, v0): P(a, b) = sum_p sum_q cu[a][p] cv[b][q] point(u0+p, v0+q), summed in
+/// (p, q) order.
+fn convert(grid: &[V3], u: MeshAxis, v: MeshAxis, u0: usize, v0: usize, cu: &M4, cv: &M4) -> Patch {
+    let window = Patch::from_fn(|p, q| grid[v.index(v0 + q) * u.n + u.index(u0 + p)]);
+    Patch::from_fn(|a, b| window.weighted(&cu[a], &cv[b]))
+}
+
+pub fn read_rib(text: &str) -> Result<Vec<Patch>> {
+    let toks = tokenize(text)?;
+    let stmts = parse_stmts(&toks)?;
+    let bezier = Basis { to_bezier: identity(), step: 3 };
+    let mut it = Interp {
+        stack: Vec::new(), ctm: identity(),
+        attr: Attr { colour: V3::ONE, surface: "default".to_string(), u: bezier, v: bezier },
+        groups: Groups::new(),
+    };
+    for s in stmts.iter() {
+        it.execute(s)?;
+    }
+    if let Some(f) = it.stack.last() {
+        return rib_err(f.line, &format!("unclosed {}", f.block.begin()));
+    }
+    Ok(it.groups.into_patches())
+}

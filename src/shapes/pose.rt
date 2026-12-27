@@ -1,0 +1,74 @@
+//! Models: patches turned upright and moved to radius 1 about their centroid, ready to be placed.
+
+use crate::bezier::patch::Patch;
+use crate::io::error::{fail, Result};
+use crate::math::libm::{self, max};
+use crate::math::vec3::{v3, V3};
+use std::f64::consts::{FRAC_PI_2, FRAC_PI_4};
+
+/// A rotation about an axis: Rodrigues' matrix. (How its entries are grouped is part of the result.)
+#[derive(Clone, Copy)]
+pub struct Turn {
+    rows: [V3; 3],
+}
+
+impl Turn {
+    pub fn about(axis: V3, angle: f64) -> Turn {
+        let (sin, cos) = libm::sin_cos(angle);
+        let a = axis.unit();
+        let (s, c) = (a * sin, a * (1.0 - cos));
+        Turn { rows: [
+            v3(a.x * c.x + cos, a.x * c.y - s.z, a.x * c.z + s.y),
+            v3(a.y * c.x + s.z, a.y * c.y + cos, a.y * c.z - s.x),
+            v3(a.z * c.x - s.y, a.z * c.y + s.x, a.z * c.z + cos),
+        ] }
+    }
+
+    fn apply(&self, p: V3) -> V3 {
+        let [x, y, z] = self.rows;
+        v3(p.dot(x), p.dot(y), p.dot(z))
+    }
+}
+
+/// Turns, first to last. The model files have z up; these poses have y up.
+pub type Pose = Vec<Turn>;
+
+/// `:transform :teapot`: z-up to y-up, then turned.
+pub fn teapot_pose() -> Pose {
+    vec![Turn::about(v3(-1.0, 0.0, 0.0), FRAC_PI_2), Turn::about(V3::Y, FRAC_PI_4)]
+}
+
+/// `:transform :teacup`.
+pub fn teacup_pose() -> Pose {
+    vec![Turn::about(V3::Y, FRAC_PI_2)]
+}
+
+fn posed(patches: &[Patch], pose: &[Turn]) -> Vec<Patch> {
+    patches.iter().map(|patch| patch.map(|p| pose.iter().fold(p, |p, turn| turn.apply(p)))).collect()
+}
+
+/// The centroid of a model's control points and the distance of the furthest from it.
+struct BoundingSphere {
+    centre: V3,
+    radius: f64,
+}
+
+impl BoundingSphere {
+    fn of(patches: &[Patch]) -> Result<BoundingSphere> {
+        let points = || patches.iter().flat_map(Patch::points);
+        let centre = points().fold(V3::ZERO, |sum, p| sum + p) * (1.0 / ((16 * patches.len()) as f64));
+        let radius = points().fold(0.0, |radius, p| max(radius, (p - centre).length()));
+        if radius == 0.0 {
+            return fail("all control points coincide; cannot normalize");
+        }
+        Ok(BoundingSphere { centre, radius })
+    }
+}
+
+/// The model in this pose, centred, with radius 1.
+pub fn normalized(patches: &[Patch], pose: &[Turn]) -> Result<Vec<Patch>> {
+    let model = posed(patches, pose);
+    let BoundingSphere { centre, radius } = BoundingSphere::of(&model)?;
+    let inverse = 1.0 / radius;
+    Ok(model.iter().map(|patch| patch.map(|p| (p - centre) * inverse)).collect())
+}

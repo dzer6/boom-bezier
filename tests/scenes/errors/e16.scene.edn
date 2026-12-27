@@ -1,0 +1,3 @@
+{:camera {:from [0 0 5] :at [0 0 0] :vfov 30}
+	:render {:width 0}
+ :objects []}

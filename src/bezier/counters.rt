@@ -1,0 +1,16 @@
+//! What the tracer did, for --ray-stats. The tracer only ever adds to these; it never reads them.
+
+#[derive(Clone, Copy, Default)]
+pub struct Counters {
+    pub rays: u64,
+    pub hits: u64,
+    pub spheres: u64,
+    /// parts of bodies searched, and the quadtree boxes tested below them
+    pub parts: u64,
+    pub node_boxes: u64,
+    pub leaves: u64,
+    /// crossings isolated by cell_roots, those Newton converged at, and Newton's steps
+    pub estimates: u64,
+    pub converged: u64,
+    pub newton_steps: u64,
+}

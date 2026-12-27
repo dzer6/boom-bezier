@@ -1,0 +1,64 @@
+;; Every material, texture and bump kind on teapots, cups, spoons and spheres, on a wooden floor. Meant for 2:1.
+{:camera {:from [0 2.4 9] :at [0.2 0.75 0] :vfov 25 :aperture 0.22 :focus 8.9}
+ :models {:teapot {:bpt "../models/teapotrim.bpt" :transform :teapot}
+          :teacup {:bpt "../models/teacup.bpt" :transform :teacup}
+          :teaspoon {:bpt "../models/teaspoon.bpt" :transform :teapot}}
+ :textures {:wood {:image-world "../models/textures/wood.jpg" :size 2.5}
+            :earth {:image "../models/textures/earth.jpg"}
+            :tiles {:image "../models/textures/tiles.jpg" :tiles 3}
+            :marble {:marble 3.125 :world false}
+            :teal-squares {:uv-checker 6 :color [0.18 0.52 0.52]}
+            :navy-squares {:uv-checker 12 :color [0.1 0.14 0.36]}
+            :cream-cubes {:checker 0.35 :color [0.92 0.86 0.72] :world false}}
+ :bumps {:grain {:image-world "../models/textures/wood.jpg" :strength 0.25 :size 2.5}
+         :grout {:image "../models/textures/tiles.jpg" :strength 0.3 :tiles 2}
+         :dents {:noise 1.6667 :strength 0.27}
+         :ripples {:noise 13.333 :strength 0.21}}
+ :materials {:floor {:lambertian [1 1 1] :texture :wood :bump :grain}
+             :copper {:metal [0.93 0.58 0.42] :fuzz 0.12 :bump :dents}
+             :glass {:dielectric 1.5}
+             :marble {:lambertian [0.92 0.92 0.96] :texture :marble}
+             :gold {:metal [1 0.78 0.45] :fuzz 0.3}
+             :chequered-teal {:lambertian [0.95 0.95 0.95] :texture :teal-squares}
+             :tiles {:lambertian [1 1 1] :texture :tiles}
+             :chequered-cream {:lambertian [0.1 0.14 0.36] :texture :cream-cubes}
+             :hammered-teal {:lambertian [0.18 0.52 0.52] :bump :ripples}
+             :silver {:metal [0.92 0.92 0.92] :fuzz 0.03}
+             :mirror {:metal [0.92 0.92 0.92]}
+             :earth {:lambertian [1 1 1] :texture :earth}
+             :chequered-navy {:lambertian [0.95 0.95 0.95] :texture :navy-squares}
+             :bronze {:metal [0.85 0.6 0.42] :fuzz 0.5 :bump :grout}
+             ;; the back row: random materials
+             :back-1 {:lambertian [0.877261 0.208823 0.0518274]}
+             :back-2 {:lambertian [0.0801524 0.156234 0.0233041]}
+             :back-3 {:lambertian [0.218178 0.517385 0.383827]}
+             :back-4 {:lambertian [0.0670383 0.42257 0.0180859]}
+             :back-5 {:metal [0.600975 0.688868 0.683796] :fuzz 0.712487}
+             :back-6 {:lambertian [0.0836753 0.982214 0.558584]}
+             :back-7 {:lambertian [0.0656294 0.318004 0.44123]}}
+ :objects [{:sphere {:center [0 -1000 0] :radius 1000} :material :floor}
+           {:model :teapot :at [-2.6 0.952788 -2.6] :rotate [0 -70 0] :scale 1.8 :material :copper}
+           {:model :teapot :at [1 0.793990 0.3] :rotate [0 -70 0] :scale 1.5 :material :glass}
+           {:model :teapot :at [3.2 0.846922 -4] :rotate [0 -195 0] :scale 1.6 :material :marble}
+           {:model :teacup :at [-1.4 0.181820 2] :scale 0.65 :material :gold}
+           {:model :teacup :at [-2.3 0.181820 0.4] :scale 0.65 :material :chequered-teal}
+           {:model :teacup :at [3.4 0.181820 -0.6] :scale 0.65 :material :tiles}
+           {:model :teacup :at [-0.5 0.181820 -1.2] :scale 0.65 :material :chequered-cream}
+           {:model :teacup :at [0.3 0.167834 -3.4] :rotate [0 120 0] :scale 0.6 :material :hammered-teal}
+           {:model :teaspoon :at [0.2 0.135107 1.9] :rotate [0 20 0] :scale 0.7 :material :silver}
+           {:model :teaspoon :at [-2 0.135107 1.5] :rotate [0 80 0] :scale 0.7 :material :silver}
+           {:sphere {:center [-1.6 0.9 -5.6] :radius 0.9} :material :mirror}
+           {:sphere {:center [4.4 0.75 -2.2] :radius 0.75} :material :earth}
+           {:sphere {:center [-3.4 0.6 -0.4] :radius 0.6} :material :chequered-navy}
+           {:sphere {:center [1.9 0.35 2.6] :radius 0.35} :material :bronze}
+           ;; glass balls in front, cups and balls at the back
+           {:sphere {:center [-0.782555 0.25 2.69869] :radius 0.25} :material :glass}
+           {:sphere {:center [-0.00543009 0.25 2.78776] :radius 0.25} :material :glass}
+           {:sphere {:center [0.647156 0.25 2.57584] :radius 0.25} :material :glass}
+           {:model :teacup :at [-7.48191 0.139862 -6.65729] :scale 0.5 :material :back-1}
+           {:sphere {:center [-4.58948 0.35 -7.47713] :radius 0.35} :material :back-2}
+           {:model :teacup :at [-2.11666 0.139862 -8.01652] :scale 0.5 :material :back-3}
+           {:sphere {:center [0.663919 0.35 -6.90703] :radius 0.35} :material :back-4}
+           {:model :teacup :at [3.41139 0.139862 -7.07981] :scale 0.5 :material :back-5}
+           {:sphere {:center [6.15292 0.35 -6.55137] :radius 0.35} :material :back-6}
+           {:model :teacup :at [8.03158 0.139862 -6.93936] :scale 0.5 :material :back-7}]}

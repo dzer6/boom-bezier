@@ -1,0 +1,79 @@
+//! Shading normals tilted by a height: noise, or the brightness of a picture.
+
+use crate::math::vec3::{Axis, V3};
+use crate::shading::image::TexImage;
+use crate::shading::perlin::{Perlin, TURB_DEPTH};
+use crate::shading::texture::{cylinder_uv, HitPoint, Mapping, sphere_uv};
+
+/// The step of the central differences.
+const STEP: f64 = 1e-3;
+
+/// What tilts the normals.
+#[derive(Clone)]
+pub enum Bump {
+    /// turbulence of the object point times `scale`
+    Noise { scale: f64, strength: f64 },
+    /// luma of `image`; Object: sphere / cylinder (u, v) times `tiles`; World: (x, z) / `tiles`
+    Image { image: TexImage, strength: f64, tiles: f64, mapping: Mapping },
+}
+
+impl Bump {
+    pub fn noise(scale: f64, strength: f64) -> Bump {
+        Bump::Noise { scale, strength }
+    }
+    pub fn image(image: TexImage, strength: f64, tiles: f64) -> Bump {
+        Bump::Image { image, strength, tiles, mapping: Mapping::Object }
+    }
+    pub fn image_world(image: TexImage, strength: f64, size: f64) -> Bump {
+        Bump::Image { image, strength, tiles: size, mapping: Mapping::World }
+    }
+}
+
+/// The bump image's height (luma) at object or world point q.
+fn image_height(image: &TexImage, tiles: f64, mapping: Mapping, sphere: bool, q: V3) -> f64 {
+    let (u, v) = match mapping {
+        Mapping::World => (q.x / tiles, q.z / tiles),
+        Mapping::Object => {
+            let (u, v) = if sphere {
+                let n = q / q.length();
+                sphere_uv(n)
+            } else {
+                cylinder_uv(q)
+            };
+            (u * tiles, v * tiles)
+        }
+    };
+    image.luma(u, v)
+}
+
+/// The central-difference gradient of `height` at q, STEP along each axis. The offsets are added to one coordinate
+/// only (not `q + STEP * e`, which would turn a -0 coordinate into +0).
+fn gradient(q: V3, height: impl Fn(V3) -> f64) -> V3 {
+    let inv = 1.0 / (2.0 * STEP);
+    let height_at = |axis: Axis, offset: f64| {
+        let mut p = q;
+        p[axis.index()] += offset;
+        height(p)
+    };
+    V3::from(Axis::ALL.map(|axis| (height_at(axis, STEP) - height_at(axis, -STEP)) * inv))
+}
+
+/// n tilted against the part of the gradient g that lies in the surface; n itself if that is all of it.
+fn perturbed(n: V3, g: V3, strength: f64) -> V3 {
+    let tilted = n - strength * (g - g.dot(n) * n);
+    if tilted.length() != 0.0 { tilted.unit() } else { n }
+}
+
+/// The shading normal n, bumped.
+pub fn bumped(perlin: &Perlin, b: &Bump, h: &HitPoint, n: V3) -> V3 {
+    let (g, strength) = match b {
+        Bump::Noise { strength, .. } | Bump::Image { strength, .. } if *strength == 0.0 => return n,
+        Bump::Noise { scale, strength } => (h.to_world(gradient(h.object_point(), |p| perlin.turb(p * *scale, TURB_DEPTH))), *strength),
+        Bump::Image { image, strength, tiles, mapping } => {
+            let slope = |q: V3| gradient(q, |p| image_height(image, *tiles, *mapping, h.is_sphere(), p));
+            let g = match mapping { Mapping::World => slope(h.p), Mapping::Object => h.to_world(slope(h.object_point())) };
+            (g, *strength)
+        }
+    };
+    perturbed(n, g, strength)
+}

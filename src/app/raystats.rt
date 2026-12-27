@@ -1,0 +1,105 @@
+//! --ray-stats: counter report of the tracer, nothing is rendered.
+
+use std::time::Instant;
+
+use crate::app::config::{Config, RenderMode};
+use crate::bezier::counters::Counters;
+use crate::io::numbers::{fixed, millis};
+use crate::io::text::say;
+use crate::math::ray::Ray;
+use crate::math::rng::PixelSampler;
+use crate::render::bvh::Bvh;
+use crate::render::packed::Packed;
+use crate::render::trace::{self, Start, Tracer};
+use crate::scene::camera::Camera;
+use crate::scene::world::Shape;
+
+/// A `name value` line of the report.
+type Field = (&'static str, String);
+
+/// Traces the image on one thread (`rays` or, in path-trace mode, every path) and prints what it took.
+pub fn run(c: &Config, name: &str, scene: &Packed, tree: &Bvh, camera: &Camera, rays: &[Ray]) {
+    let paths = c.mode == RenderMode::PathTrace;
+    let (count, nanos) = if paths {
+        let sampler = PixelSampler { seed: c.seed as u32, samples: c.samples, width: c.width, height: c.height };
+        second_pass(scene, tree, |tracer| for j in 0..c.height {
+            for i in 0..c.width {
+                trace::pixel(tracer, camera, &sampler, i, j, c.max_bounces);
+            }
+        })
+    } else {
+        second_pass(scene, tree, |tracer| for ray in rays {
+            tracer.hit(ray, Start::CAMERA);
+        })
+    };
+    let units = if paths { c.pixels() * c.samples } else { c.pixels() };
+    let (unit, render, what) = if paths {
+        ("path", format!("pathtrace spp={}", c.samples), format!("all path rays, {} spp, bounces {}", c.samples, c.max_bounces))
+    } else {
+        ("ray", String::from("surface"), String::from("primary rays"))
+    };
+    let (size, work) = (scene_size(scene), work_per_unit(&count, units, paths));
+    let (wall, each) = (millis(nanos), fixed(nanos as f64 / units as f64, 1));
+    let size_of_image = format!("{}x{}", c.width, c.height);
+
+    say(&format!("ray-stats: scene={} size={} seed={} ({}, one thread)", name, size_of_image, c.seed, what));
+    say(&format!("scene:\n{}", lines(&size)));
+    say(&format!("per {} ({} {}s):\n{}", unit, units, unit, lines(&work)));
+    say(&format!("cpu: wall {} ms, {} ns/{} (one warm-up pass before the timed pass)", wall, each, unit));
+    say(&format!("RAYSTATS scene={} size={} seed={} render={} {} {} wallMs={} nsPerRay={}", name, size_of_image,
+             c.seed, render, words(&size), words(&work), wall, each));
+}
+
+/// The counters and the nanoseconds of `pass`, run once before to warm up.
+fn second_pass(scene: &Packed, tree: &Bvh, pass: impl Fn(&mut Tracer)) -> (Counters, u128) {
+    pass(&mut Tracer::new(scene, tree));
+    let mut tracer = Tracer::new(scene, tree);
+    let start = Instant::now();
+    pass(&mut tracer);
+    (tracer.count, start.elapsed().as_nanos())
+}
+
+/// What the scene is made of.
+fn scene_size(scene: &Packed) -> Vec<Field> {
+    let patches: Vec<usize> = scene.objects.iter().filter_map(|object| match &object.shape {
+        Shape::Body(body) => Some(scene.forests[body.forest].len()),
+        Shape::Sphere(_) => None,
+    }).collect();
+    let bodies = patches.len();
+    let total: u64 = patches.iter().map(|&n| n as u64).sum();
+    let mean = if bodies == 0 { 0.0 } else { total as f64 / bodies as f64 };
+    vec![
+        ("bodies", bodies.to_string()),
+        ("spheres", (scene.objects.len() - bodies).to_string()),
+        ("patches", scene.surfaces.len().to_string()),
+        ("nodes", scene.parts.len().to_string()),
+        ("patchesPerBodyMean", fixed(mean, 3)),
+        ("patchesPerBodyMax", patches.iter().max().map_or(0, |&n| n).to_string()),
+    ]
+}
+
+/// The counters, each per ray or path, by report name.
+fn work_per_unit(count: &Counters, units: usize, paths: bool) -> Vec<Field> {
+    let each = |total: u64| fixed(total as f64 / units as f64, 4);
+    vec![
+        ("rays", if paths { each(count.rays) } else { count.rays.to_string() }),
+        ("hits", each(count.hits)),
+        ("bodiesGated", each(count.parts)),
+        ("sphereTests", each(count.spheres)),
+        ("internalNodeTests", each(count.node_boxes)),
+        ("leavesCounted", each(count.leaves)),
+        ("newtonCalls", each(count.estimates)),
+        ("newtonIters", each(count.newton_steps)),
+        ("converged", each(count.converged)),
+    ]
+}
+
+/// The fields one below the other.
+fn lines(fields: &[Field]) -> String {
+    fields.iter().map(|(name, value)| format!("  {} {}", name, value)).collect::<Vec<_>>().join("\n")
+}
+
+/// The fields on one line.
+fn words(fields: &[Field]) -> String {
+    fields.iter().map(|(name, value)| format!("{}={}", name, value)).collect::<Vec<_>>().join(" ")
+}

@@ -1,0 +1,52 @@
+//! Patch lists as text (docs/scene-files.md). Errors exit with 1.
+
+use crate::bezier::patch::Patch;
+use crate::io::error::{fail, Failure, Result};
+use crate::io::numbers::{parse_double, parse_int};
+use crate::io::text::{lines_of, strip, words};
+
+/// The values of one bicubic patch.
+const PATCH_VALUES: usize = 48;
+
+/// An optional patch count, then per patch the line `3 3` and 16 points.
+pub fn read_bpt(text: &str) -> Result<Vec<Patch>> {
+    let lines = lines_of(text);
+    let filled = || lines.iter().enumerate().map(|(k, line)| (k + 1, strip(line))).filter(|(_, line)| !line.is_empty());
+    let mut patches = Vec::new();
+    // the values of the patch being read, None before the first
+    let mut open: Option<Vec<f64>> = None;
+    for (number, line) in filled() {
+        let words = words(line);
+        if words.len() == 2 && words.iter().all(|word| parse_int(word).is_some()) {
+            if words != ["3", "3"] {
+                return fail(format!("Unsupported section '{}' at line {}: only bicubic 3 3 patches are supported", line, number));
+            }
+            if let Some(values) = open.replace(Vec::new()) {
+                patches.push(bpt_patch(&values, number - 1)?);
+            }
+        } else if let Some(values) = &mut open {
+            for word in words {
+                if values.len() == PATCH_VALUES {
+                    return fail(format!("Unexpected data after {} control values at line {}", PATCH_VALUES, number));
+                }
+                let value = parse_double(word);
+                values.push(value.ok_or_else(|| Failure(format!("Invalid coordinate at line {}: {}", number, word)))?);
+            }
+        }
+    }
+    if let Some(values) = open {
+        patches.push(bpt_patch(&values, lines.len())?);
+    }
+    let declared = filled().next().and_then(|(_, line)| parse_int(line));
+    if let Some(count) = declared.filter(|&count| count != patches.len() as i64) {
+        return fail(format!("BPT declares {} patches but contains {}", count, patches.len()));
+    }
+    Ok(patches)
+}
+
+fn bpt_patch(values: &[f64], last_line: usize) -> Result<Patch> {
+    if values.len() != PATCH_VALUES {
+        return fail(format!("Incomplete BPT patch ending at line {}: expected {} coordinates, got {}", last_line, PATCH_VALUES, values.len()));
+    }
+    Ok(Patch::from_slice(values))
+}

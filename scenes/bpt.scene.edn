@@ -1,0 +1,7 @@
+;; The model viewer: one Bezier model, 2.45 units long, from the front in a view 4 units high. For another model, copy this
+;; file and name its .bpt (:scale and :at fit the teapot to the view; every model comes with radius 1 about its centre).
+{:camera {:from [0 0 4] :at [0 0 0] :vfov 53.13}
+ :models {:model {:bpt "../models/teapotrim.bpt"}}
+ :materials {:blue {:lambertian [0.21176470588235294 0.7019607843137254 0.8352941176470589]}}
+ ;; the model files have z up
+ :objects [{:model :model :rotate [-90 0 0] :scale 1.325152 :at [-0.0847028 0.13822 -0] :material :blue}]}

@@ -1,0 +1,84 @@
+//! The 8-bit image every render produces and its PNG file: 8-bit RGB, filter 0 on every row, zlib "stored"
+//! (uncompressed) deflate blocks.
+
+/// One 8-bit sRGB pixel.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Rgb8 {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+}
+
+/// A rendered image: `pixels` row-major, top row first.
+pub struct Image {
+    pub width: usize,
+    pub height: usize,
+    pub pixels: Vec<Rgb8>,
+}
+
+impl Image {
+    /// The PNG file of the image.
+    pub fn encode(&self) -> Vec<u8> {
+        let rgb: Vec<u8> = self.pixels.iter().flat_map(|p| [p.r, p.g, p.b]).collect();
+        encode_rgb(self.width, self.height, &rgb)
+    }
+}
+
+/// PNG bytes of a width x height RGB image, rows top to bottom.
+pub fn encode_rgb(width: usize, height: usize, rgb: &[u8]) -> Vec<u8> {
+    let mut header = Vec::new();
+    header.extend((width as u32).to_be_bytes());
+    header.extend((height as u32).to_be_bytes());
+    // bit depth 8, colour type RGB, then the only compression, filter and interlace methods in use
+    header.extend([8, 2, 0, 0, 0]);
+    let mut rows = Vec::with_capacity(rgb.len() + height);
+    for row in rgb.chunks(width * 3) {
+        rows.push(0);
+        rows.extend_from_slice(row);
+    }
+    let mut out = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    push_chunk(&mut out, b"IHDR", &header);
+    push_chunk(&mut out, b"IDAT", &zlib_stored(&rows));
+    push_chunk(&mut out, b"IEND", &[]);
+    out
+}
+
+/// A PNG chunk: length, kind, data and the CRC-32 of kind and data.
+fn push_chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+    out.extend((data.len() as u32).to_be_bytes());
+    let start = out.len();
+    out.extend_from_slice(kind);
+    out.extend_from_slice(data);
+    let crc = crc32(&out[start..]);
+    out.extend(crc.to_be_bytes());
+}
+
+fn crc32(bytes: &[u8]) -> u32 {
+    let mut table = [0u32; 256];
+    for (n, entry) in table.iter_mut().enumerate() {
+        *entry = (0..8).fold(n as u32, |c, _| if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 });
+    }
+    !bytes.iter().fold(!0u32, |c, &byte| table[((c ^ byte as u32) & 0xFF) as usize] ^ (c >> 8))
+}
+
+/// A zlib stream of uncompressed blocks.
+fn zlib_stored(data: &[u8]) -> Vec<u8> {
+    let mut out = vec![0x78, 0x01];
+    let blocks = data.chunks(65535);
+    let last = blocks.len() - 1;
+    for (k, block) in blocks.enumerate() {
+        let length = block.len() as u16;
+        out.push((k == last) as u8);
+        out.extend(length.to_le_bytes());
+        out.extend((!length).to_le_bytes());
+        out.extend_from_slice(block);
+    }
+    // Adler-32
+    let (mut a, mut b) = (1u32, 0u32);
+    for &byte in data {
+        a = (a + byte as u32) % 65521;
+        b = (b + a) % 65521;
+    }
+    out.extend(((b << 16) | a).to_be_bytes());
+    out
+}

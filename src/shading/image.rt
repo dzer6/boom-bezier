@@ -1,0 +1,73 @@
+//! A decoded picture as the shading code reads it.
+
+use crate::io::error::{fail, Result};
+use crate::io::jpeg;
+use crate::io::paths::file_name;
+use crate::math::vec3::{v3, V3};
+use crate::shading::srgb::light_of_bytes;
+
+/// The brightness of red, green and blue (Rec. 601).
+const LUMA: V3 = v3(0.299, 0.587, 0.114);
+
+/// Bytes of sRGB, row 0 = top.
+#[derive(Clone)]
+pub struct TexImage {
+    width: usize,
+    height: usize,
+    rgb: Vec<u8>,
+    /// the light of every byte
+    light: Vec<f64>,
+}
+
+impl TexImage {
+    /// The picture of 3 bytes per pixel.
+    pub fn new(width: usize, height: usize, rgb: Vec<u8>) -> TexImage {
+        TexImage { width, height, rgb, light: light_of_bytes() }
+    }
+
+    /// The colour at (u, v), as light: from 0 at the left and the bottom edge to 1 at the right and the top. It goes on round
+    /// the right edge to the left, and past the others too when the picture `repeats`.
+    pub fn colour(&self, u: f64, v: f64, repeats: bool) -> V3 {
+        self.smooth(u, v, repeats, |byte| self.light[byte as usize])
+    }
+
+    /// The brightness at (u, v) of the picture, repeated: its bytes, not its light.
+    pub fn luma(&self, u: f64, v: f64) -> f64 {
+        self.smooth(u, v, true, |byte| byte as f64).dot(LUMA) / 255.0
+    }
+
+    /// `value` of the picture at (u, v), bilinear between the four texels around it.
+    fn smooth(&self, u: f64, v: f64, repeats: bool, value: impl Fn(u8) -> f64) -> V3 {
+        let (width, height) = (self.width as i32, self.height as i32);
+        let (x, y) = (u * width as f64 - 0.5, (1.0 - v) * height as f64 - 0.5);
+        let (left, top) = (x.floor(), y.floor());
+        let texel = |i: i32, j: i32| {
+            let column = (left as i32).wrapping_add(i).rem_euclid(width);
+            let row = (top as i32).wrapping_add(j);
+            let row = if repeats { row.rem_euclid(height) } else { row.clamp(0, height - 1) };
+            let k = (row as usize * self.width + column as usize) * 3;
+            v3(value(self.rgb[k]), value(self.rgb[k + 1]), value(self.rgb[k + 2]))
+        };
+        let row = |j: i32| texel(0, j).lerp(texel(1, j), x - left);
+        row(0).lerp(row(1), y - top)
+    }
+}
+
+/// The `grid` picture, 512 x 256: n x n squares, square (cx, cy) = ((cx + 0.5)/n, (cy + 0.5)/n, 0.5).
+pub fn grid_image(n: i32) -> TexImage {
+    let (width, height) = (512, 256);
+    let cell = |k: usize, size: usize| i32::min(n - 1, ((k as i64) * (n as i64) / (size as i64)) as i32);
+    let byte = |cell: i32| ((cell as f64 + 0.5) / n as f64 * 255.0 + 0.5) as u8;
+    let rgb = (0..height).flat_map(|j| (0..width).flat_map(move |i| [byte(cell(i, width)), byte(cell(j, height)), 128])).collect();
+    TexImage::new(width, height, rgb)
+}
+
+/// The decoded file (JPEG only).
+pub fn load_image(path: &str) -> Result<TexImage> {
+    let bytes = std::fs::read(path).or_else(|e| fail(format!("{}", e)))?;
+    if !bytes.starts_with(&[0xFF, 0xD8]) {
+        return fail(format!("unsupported or unreadable image: {}", file_name(path)));
+    }
+    let image = jpeg::decode(&bytes)?;
+    Ok(TexImage::new(image.width, image.height, image.rgb))
+}

@@ -1,0 +1,349 @@
+//! Every crossing of a line with one leaf cell of a patch, each one isolated in a sub-cell where it is proven to be
+//! the only one (docs/engine-choices.md, "Exact hits").
+//!
+//! The line o + t d is the intersection of two planes through it, with unit normals n1 and n2. A point S(u, v) of the
+//! patch is on the line exactly when g(u, v) = ((S - o)·n1, (S - o)·n2) = (0, 0) (Nishita, Sederberg and Kakimoto,
+//! "Ray tracing trimmed rational surface patches", SIGGRAPH 1990). Both components of g are bicubic Bézier
+//! functions whose control values are the projected control points, so:
+//!
+//! - a sub-cell whose control values of g1 or g2 all have one sign holds no crossing (convex hull property);
+//! - the Krawczyk operator K(X) = c - Y g(c) + (I - Y J(X)) (X - c), with J(X) bounded by the Bernstein hulls of the
+//!   derivative nets and Y = J(c)^-1, proves that X holds no crossing (K misses X) or exactly one (K inside X)
+//!   (Krawczyk 1969, Moore 1977; used for ray tracing parametric surfaces by Toth, SIGGRAPH 1985);
+//! - otherwise the sub-cell is halved by de Casteljau and each half is tested again: across its longer side, or across
+//!   the other where g changes far more along that. (Beside a side of the patch drawn together into a point g hardly
+//!   changes along one parameter, and thousands of cuts across it would tell nothing.)
+//!
+//! Only the cells come here that their tile (tile.rt) leaves undecided, most of them grazed by the line.
+
+use crate::bezier::patch::{Cell, Patch};
+use crate::math::libm::max;
+use crate::math::ray::Ray;
+use crate::math::vec3::V3;
+
+/// The four control values of a cubic.
+type Cubic = [f64; 4];
+
+/// The two parts of a cubic, by de Casteljau; `between` gives the point between two values where it is split.
+fn split([a, b, c, d]: Cubic, between: impl Fn(f64, f64) -> f64) -> (Cubic, Cubic) {
+    let (ab, bc, cd) = (between(a, b), between(b, c), between(c, d));
+    let (abc, bcd) = (between(ab, bc), between(bc, cd));
+    let abcd = between(abc, bcd);
+    ([a, ab, abc, abcd], [abcd, bcd, cd, d])
+}
+
+/// The cubic restricted to [from, to].
+fn segment(cubic: Cubic, from: f64, to: f64) -> Cubic {
+    let at = |t: f64| move |a: f64, b: f64| a + t * (b - a);
+    let rest = if from > 0.0 { split(cubic, at(from)).1 } else { cubic };
+    if to < 1.0 { split(rest, at((to - from) / (1.0 - from))).0 } else { rest }
+}
+
+/// The control values of a bicubic function: rows[i][j], i along u and j along v.
+#[derive(Clone, Copy)]
+struct Net {
+    rows: [Cubic; 4],
+}
+
+impl Net {
+    fn transposed(self) -> Net {
+        let [a, b, c, d] = self.rows;
+        let column = |j: usize| [a[j], b[j], c[j], d[j]];
+        Net { rows: [column(0), column(1), column(2), column(3)] }
+    }
+
+    /// The function on the cell.
+    fn restrict(self, Cell { u0, v0, w }: Cell) -> Net {
+        let in_u = Net { rows: self.transposed().rows.map(|column| segment(column, u0, u0 + w)) }.transposed();
+        Net { rows: in_u.rows.map(|row| segment(row, v0, v0 + w)) }
+    }
+
+    /// The halves along v: low, high.
+    fn halves(self) -> [Net; 2] {
+        let [a, b, c, d] = self.rows.map(|row| split(row, |a, b| 0.5 * (a + b)));
+        [Net { rows: [a.0, b.0, c.0, d.0] }, Net { rows: [a.1, b.1, c.1, d.1] }]
+    }
+}
+
+/// A part of the parameter square: the point (s, t) of its own is (u + s wide, v + t high) of the patch.
+#[derive(Clone, Copy)]
+struct Area {
+    u: f64,
+    v: f64,
+    wide: f64,
+    high: f64,
+}
+
+impl Area {
+    fn at(self, s: f64, t: f64) -> (f64, f64) {
+        (self.u + s * self.wide, self.v + t * self.high)
+    }
+
+    /// The halves along u: low, high.
+    fn halves_in_u(self) -> [Area; 2] {
+        let wide = 0.5 * self.wide;
+        [Area { wide, ..self }, Area { u: self.u + wide, wide, ..self }]
+    }
+
+    /// The halves along v: low, high.
+    fn halves_in_v(self) -> [Area; 2] {
+        let high = 0.5 * self.high;
+        [Area { high, ..self }, Area { v: self.v + high, high, ..self }]
+    }
+}
+
+/// An interval [lo, hi].
+#[derive(Clone, Copy)]
+struct Span {
+    lo: f64,
+    hi: f64,
+}
+
+impl Span {
+    /// From the smallest to the largest of a function's control values: the function stays between them.
+    fn hull<const M: usize, const N: usize>(values: &[[f64; N]; M]) -> Span {
+        let first = values[0][0];
+        values.iter().flatten().fold(Span { lo: first, hi: first }, |hull, &x| hull.with(x))
+    }
+
+    fn around(centre: f64, radius: f64) -> Span {
+        Span { lo: centre - radius, hi: centre + radius }
+    }
+
+    fn with(self, x: f64) -> Span {
+        Span { lo: if x < self.lo { x } else { self.lo }, hi: if x > self.hi { x } else { self.hi } }
+    }
+
+    fn width(self) -> f64 {
+        self.hi - self.lo
+    }
+
+    /// The largest distance from zero in it.
+    fn reach(self) -> f64 {
+        max(self.hi, -self.lo)
+    }
+
+    /// Whether it comes within `pad` of zero (false when it is not finite).
+    fn near_zero(self, pad: f64) -> bool {
+        self.lo <= pad && self.hi >= -pad && self.width().is_finite()
+    }
+
+    /// y * self
+    fn scaled(self, y: f64) -> Span {
+        if y >= 0.0 { Span { lo: y * self.lo, hi: y * self.hi } } else { Span { lo: y * self.hi, hi: y * self.lo } }
+    }
+
+    /// largest |delta - x - y| over x in a, y in b: one entry of |I - Y J(X)|
+    fn residual_bound(delta: f64, a: Span, b: Span) -> f64 {
+        max((delta - (a.hi + b.hi)).abs(), (delta - (a.lo + b.lo)).abs())
+    }
+}
+
+/// The patch projected on the two planes through the line (g1 and g2), and the rounding pad of a sign test on them.
+#[derive(Clone, Copy)]
+pub struct Projected {
+    g: [Net; 2],
+    pad: f64,
+}
+
+/// How far (in square units) K must miss the square to prove it empty, besides the rounding of g: in a small square that
+/// is the larger part.
+const MARGIN: f64 = 1e-6;
+
+/// The shortest side that is halved, and splits per leaf at most: a line touching the surface along a curve would split
+/// forever. A line that grazes a very stretched patch needs thousands, others a few.
+const SHORTEST: f64 = 1e-7;
+const MAX_SPLITS: u32 = 12288;
+/// The shorter side is halved instead when g changes this many times more along it.
+const UNEVEN: f64 = 64.0;
+
+/// The rounding of a control point less the ray's origin, for coordinates up to 1.
+const ROUNDING: f64 = 1e-15;
+
+/// Projects the patch for the line of the ray.
+pub fn project(patch: &Patch, ray: &Ray) -> Projected {
+    let dir = ray.dir.unit();
+    // the axis least aligned with the line gives a well-conditioned first normal
+    let n1 = dir.cross(dir.map(f64::abs).least_axis().direction()).unit();
+    let n2 = dir.cross(n1);
+    let size = |p: V3| p.map(f64::abs).largest();
+    let (mut g, mut distance, mut coordinates) = ([Net { rows: [[0.0; 4]; 4] }; 2], 0.0, size(ray.origin));
+    for (i, row) in patch.rows.iter().enumerate() {
+        for (j, &point) in row.iter().enumerate() {
+            let p = point - ray.origin;
+            g[0].rows[i][j] = p.dot(n1);
+            g[1].rows[i][j] = p.dot(n2);
+            distance = max(distance, size(p));
+            coordinates = max(coordinates, size(point));
+        }
+    }
+    Projected { g, pad: 1e-13 * (1.0 + distance) + ROUNDING * coordinates }
+}
+
+/// One component of g on a net: its value and slopes (along u, along v) at the centre, and the bounds of the slopes.
+struct Linear {
+    value: f64,
+    slope: [f64; 2],
+    bounds: [Span; 2],
+}
+
+/// The Bernstein weights at 1/2 of a cubic and of its slope.
+const B3_HALF: [f64; 4] = [0.125, 0.375, 0.375, 0.125];
+const B2_HALF: [f64; 3] = [0.25, 0.5, 0.25];
+
+/// The sum of a[i] b[j] values[i][j].
+fn weighted<const M: usize, const N: usize>(values: &[[f64; N]; M], a: &[f64; M], b: &[f64; N]) -> f64 {
+    let mut sum = 0.0;
+    for (row, a) in values.iter().zip(a) {
+        for (x, b) in row.iter().zip(b) {
+            sum += a * b * x;
+        }
+    }
+    sum
+}
+
+fn linearise(Net { rows: g }: &Net) -> Linear {
+    // the control values of the slopes
+    let along_u: [Cubic; 3] = std::array::from_fn(|i| std::array::from_fn(|j| 3.0 * (g[i + 1][j] - g[i][j])));
+    let along_v: [[f64; 3]; 4] = std::array::from_fn(|i| std::array::from_fn(|j| 3.0 * (g[i][j + 1] - g[i][j])));
+    Linear {
+        value: weighted(g, &B3_HALF, &B3_HALF),
+        slope: [weighted(&along_u, &B2_HALF, &B3_HALF), weighted(&along_v, &B3_HALF, &B2_HALF)],
+        bounds: [Span::hull(&along_u), Span::hull(&along_v)],
+    }
+}
+
+/// What is known of the crossings with a cell: none; one, near (s, t) of the cell; or not enough.
+pub enum Verdict {
+    NoRoot,
+    OneRoot(f64, f64),
+    Unknown,
+}
+
+/// The Krawczyk test on the unit square, for g's two components, whose values are known to within `pad`.
+fn krawczyk([g1, g2]: &[Linear; 2], pad: f64) -> Verdict {
+    let ([a, b], [c, d]) = (g1.slope, g2.slope);
+    let det = a * d - b * c;
+    let scale = (a.abs() + b.abs()) * (c.abs() + d.abs());
+    if !(det.abs() > 1e-12 * scale && det.is_finite()) {
+        return Verdict::Unknown;
+    }
+    let inverse = [[d / det, -b / det], [-c / det, a / det]];
+    // the Newton point c - Y g(c) from the centre (1/2, 1/2)
+    let newton_point = |[p, q]: [f64; 2]| 0.5 - (p * g1.value + q * g2.value);
+    let centre = [newton_point(inverse[0]), newton_point(inverse[1])];
+    // K around it, along u and along v
+    let along = |axis: usize| {
+        let [p, q] = inverse[axis];
+        let half = |col: usize| {
+            let delta = if col == axis { 1.0 } else { 0.0 };
+            0.5 * Span::residual_bound(delta, g1.bounds[col].scaled(p), g2.bounds[col].scaled(q))
+        };
+        Span::around(centre[axis], (half(0) + half(1)) * (1.0 + 1e-12) + 1e-15)
+    };
+    let k = [along(0), along(1)];
+    // K misses X: no crossing. The test keeps a margin, since K is computed without outward rounding and a
+    // crossing on the square's edge (a cell border) would otherwise be rejected by both neighbours.
+    let misses = |axis: usize| {
+        let margin = MARGIN + pad * (inverse[axis][0].abs() + inverse[axis][1].abs());
+        k[axis].lo > 1.0 + margin || k[axis].hi < -margin
+    };
+    if misses(0) || misses(1) {
+        return Verdict::NoRoot;
+    }
+    if k.iter().all(|k| k.lo >= 0.0 && k.hi <= 1.0) {
+        return Verdict::OneRoot(centre[0], centre[1]);
+    }
+    Verdict::Unknown
+}
+
+/// A part of the leaf, and g on it.
+#[derive(Clone, Copy)]
+struct SubCell {
+    g: [Net; 2],
+    area: Area,
+}
+
+impl SubCell {
+    /// The crossings in it go to `found`, an estimate (u, v) each; its halves to `undecided` when they have to be looked
+    /// at for that, and it `may_split`.
+    fn search(&self, pad: f64, may_split: bool, undecided: &mut Vec<SubCell>, found: &mut Vec<(f64, f64)>) {
+        let SubCell { g, area } = *self;
+        let hulls = [Span::hull(&g[0].rows), Span::hull(&g[1].rows)];
+        // no crossing when a component keeps one sign
+        if !hulls.iter().all(|hull| hull.near_zero(pad)) {
+            return;
+        }
+        let middle = area.at(0.5, 0.5);
+        // the whole of it on the line (a collapsed edge or pole the line passes through): one estimate
+        if hulls.iter().all(|hull| hull.width() <= 2.0 * pad) {
+            found.push(middle);
+            return;
+        }
+        let linear = [linearise(&g[0]), linearise(&g[1])];
+        match krawczyk(&linear, pad) {
+            Verdict::NoRoot => return,
+            Verdict::OneRoot(s, t) => {
+                found.push(area.at(s, t));
+                return;
+            }
+            Verdict::Unknown => {}
+        }
+        if !may_split || max(area.wide, area.high) < SHORTEST {
+            found.push(middle);
+            return;
+        }
+        let [by_u, by_v] = [0, 1].map(|axis| max(linear[0].bounds[axis].reach(), linear[1].bounds[axis].reach()));
+        let longer = if area.wide > area.high { UNEVEN } else if area.wide < area.high { 1.0 / UNEVEN } else { 1.0 };
+        let in_u = longer * by_u > by_v;
+        let (nets, areas) = if in_u {
+            (g.map(|net| net.transposed().halves().map(Net::transposed)), area.halves_in_u())
+        } else {
+            (g.map(Net::halves), area.halves_in_v())
+        };
+        for (k, area) in areas.into_iter().enumerate() {
+            undecided.push(SubCell { g: nets.map(|halves| halves[k]), area });
+        }
+    }
+}
+
+/// Adds the crossings of the line (as projected) with the leaf cell to `roots`: a (u, v) estimate each. The largest
+/// sub-cells come first: one hard place (a pole that the line just misses) must not use up the splits of the others.
+pub fn cell_roots(p: &Projected, cell: Cell, roots: &mut Vec<(f64, f64)>) {
+    let whole = SubCell { g: p.g.map(|net| net.restrict(cell)), area: Area { u: cell.u0, v: cell.v0, wide: cell.w, high: cell.w } };
+    let (mut splits, mut level, mut next) = (0, Vec::new(), Vec::new());
+    whole.search(p.pad, true, &mut level, roots);
+    while !level.is_empty() {
+        for sub_cell in &level {
+            splits += 1;
+            sub_cell.search(p.pad, splits < MAX_SPLITS, &mut next, roots);
+        }
+        std::mem::swap(&mut level, &mut next);
+        next.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::math::lanes::tests::rays;
+    use crate::math::vec3::v3;
+
+    /// The lines through points of the border of a flat patch, `thin` along v, that are not almost in its plane.
+    #[test]
+    fn crossings_on_the_border_of_a_thin_patch_are_found() {
+        for thin in [1.0, 1e-3] {
+            let patch = Patch::from_fn(|i, j| v3(i as f64 / 3.0, thin * j as f64 / 3.0, 0.0));
+            for Ray { dir, .. } in rays().into_iter().filter(|ray| ray.dir.z.abs() > 0.2 * ray.dir.length()).step_by(19) {
+                for x in [0.0, 0.05, 0.3] {
+                    for (u, v) in [(x, 0.0), (x, 1.0), (0.0, x), (1.0, x)] {
+                        let (ray, roots) = (Ray::new(v3(u, thin * v, 0.0) - 2.0 * dir, dir), &mut Vec::new());
+                        cell_roots(&project(&patch, &ray), Cell::WHOLE, roots);
+                        let found = roots.iter().any(|root| max((root.0 - u).abs(), (root.1 - v).abs()) < 1e-6);
+                        assert!(found, "thin {}: lost {} {} along {:?}", thin, u, v, dir);
+                    }
+                }
+            }
+        }
+    }
+}

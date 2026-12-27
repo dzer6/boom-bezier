@@ -1,0 +1,3 @@
+;; The showcase with the teapot whose lid gap is closed.
+{:include ["../../../../scenes/showcase.scene.edn"]
+ :models {:teapot {:bpt "../../../../models/teapotrim-fixed.bpt" :transform :teapot}}}

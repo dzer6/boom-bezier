@@ -1,0 +1,99 @@
+#![dialect(Rust)]
+// Dumps the EDN parse of each `NAME=PATH` argument (NAME = position source) in a canonical text form.
+// The sha256 of the output is expected.sha256.
+mod io {
+    pub mod edn;
+    pub mod error;
+    pub mod numbers;
+    pub mod jpeg;
+    pub mod paths;
+    pub mod png;
+    pub mod text;
+}
+
+use io::edn::{self, parse, Pos, Value};
+
+fn esc(s: &str) -> String {
+    let mut o = String::new();
+    for c in s.chars() {
+        let u = c as u32;
+        if u >= 32 && u < 127 && c != '\\' && c != '"' {
+            o.push(c);
+        } else {
+            o.push_str(&format!("\\u{{{:x}}}", u));
+        }
+    }
+    o
+}
+
+fn fnv(s: &str) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in s.as_bytes().iter() {
+        h = (h ^ (*b as u64)).wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+fn pos(p: &Pos) -> String {
+    format!("@{}:{}", p.line, p.col)
+}
+
+fn dump(v: &Value, out: &mut String) {
+    match v {
+        Value::Nil => out.push_str("nil"),
+        Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+        Value::Long(x) => out.push_str(&format!("L{}", x)),
+        Value::Double(x) => out.push_str(&format!("D{:016x}", x.to_bits())),
+        Value::Str(s) => out.push_str(&format!("S\"{}\"", esc(s))),
+        Value::Keyword(n) => out.push_str(&format!("K:{}", esc(n))),
+        Value::List { items, pos: p } => {
+            out.push_str(&format!("V{}[", pos(p)));
+            for item in items {
+                out.push_str(&format!(" {} ", pos(&item.pos)));
+                dump(&item.value, out);
+            }
+            out.push_str(" ]");
+        }
+        Value::Map { entries, pos: p } => {
+            out.push_str(&format!("M{}{{", pos(p)));
+            for e in entries {
+                out.push_str(&format!(" {} ", pos(&e.key_pos)));
+                dump(&e.key, out);
+                out.push(' ');
+                dump(&e.value, out);
+            }
+            out.push_str(" }");
+        }
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let mut a = 1;
+    while a < args.len() {
+        let arg = &args[a];
+        let eq = arg.find('=').unwrap();
+        let name = &arg[..eq];
+        let path = &arg[eq + 1..];
+        println!("== {}", name);
+        match std::fs::read_to_string(path) {
+            Ok(text) => match parse(&text, name) {
+                Ok(v) => {
+                    let mut s = String::new();
+                    dump(&v, &mut s);
+                    if s.len() > 100000 {
+                        println!("HASH {} {:x}", s.len(), fnv(&s));
+                    } else {
+                        println!("{}", s);
+                    }
+                    // the result as text again: edn::value_text
+                    let j = esc(&edn::value_text(&v));
+                    println!("STR {}", if j.len() > 100000 { "HASH".to_string() } else { j });
+                }
+                Err(m) => println!("ERR {}", esc(&m.to_string())),
+            },
+            Err(_) => println!("UNREADABLE"),
+        }
+        a += 1;
+    }
+}

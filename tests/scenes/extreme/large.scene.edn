@@ -1,0 +1,4 @@
+;; coordinates of 1e7: the rounding of a point (1e-9) is larger than any fixed small tolerance
+{:camera {:from [0 1.5e7 6e7] :at [0 0 0] :vfov 24}
+ :materials {:m {:lambertian [1 1 1]}}
+ :objects [{:shape :torus :R 1e7 :r 4e6 :rotate [50 0 0] :material :m}]}

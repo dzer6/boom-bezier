@@ -1,0 +1,396 @@
+//! The scene file of --scene and --scene-file (docs/scene-files.md; its values, looks and geometry are val.rt,
+//! looks.rt and geometry.rt). Reads a *.scene.edn (with :include) and builds the scene, the camera and the sky.
+//! What is wrong in the file, or refused by a builder or loader, is a SceneFile error with its place.
+
+use crate::bezier::patch::Patch;
+use crate::io::edn;
+use crate::io::error::{fail, Error, Result, SceneFile, Usage};
+use crate::io::numbers::double_str;
+use crate::io::paths::{file_name, is_file, parent, real_path, resolve};
+use crate::io::text::read_text;
+use crate::math::libm::{INT_MAX, INT_MIN};
+use crate::math::placement::{ObjectSpace, Placement};
+use crate::math::vec3::V3;
+use crate::scene::camera::{Camera, View};
+use crate::scene::geometry::{self, Model};
+use crate::scene::looks;
+use crate::scene::val::{Named, OwnedVal, Val};
+use crate::scene::world::{Built, Scene};
+use crate::shading::material::Material;
+use crate::shading::sky::{Sky, SkyStop};
+use crate::shapes::pose::normalized;
+use std::collections::HashMap;
+use std::sync::Arc;
+
+// ---------------------------------------------------------------- :render
+
+/// The ranges of the numbers that a :render block and the command line both set, ends included.
+pub const SIZE_RANGE: (i64, i64) = (1, 8192);
+pub const SAMPLES_RANGE: (i64, i64) = (1, INT_MAX);
+pub const MAX_BOUNCES_RANGE: (i64, i64) = (0, 1_000_000);
+pub const LEVELS_RANGE: (i64, i64) = (2, 8);
+pub const SEED_RANGE: (i64, i64) = (INT_MIN, INT_MAX);
+
+/// The :render block (command-line defaults; CLI > :render > built-in).
+#[derive(Default)]
+pub struct Render {
+    pub width: Option<i64>,
+    pub height: Option<i64>,
+    pub samples: Option<i64>,
+    pub max_bounces: Option<i64>,
+    pub levels: Option<i64>,
+    pub seed: Option<i64>,
+}
+
+/// The integer :key of `r` in [lo, hi], None when absent.
+fn in_range(r: &Val, key: &str, (lo, hi): (i64, i64)) -> Result<Option<i64>> {
+    let Some(v) = r.get(key)? else { return Ok(None) };
+    let x = v.integer()?;
+    if x < lo || x > hi {
+        return Err(v.error(&format!("must be {}..{}, got {}", lo, hi, x)));
+    }
+    Ok(Some(x))
+}
+
+fn views_render(r: &Val) -> Result<Render> {
+    // no :mode: there is one engine
+    r.allow_only(&["width", "height", "samples", "max-bounces", "levels", "seed"])?;
+    Ok(Render {
+        width: in_range(r, "width", SIZE_RANGE)?,
+        height: in_range(r, "height", SIZE_RANGE)?,
+        samples: in_range(r, "samples", SAMPLES_RANGE)?,
+        max_bounces: in_range(r, "max-bounces", MAX_BOUNCES_RANGE)?,
+        levels: in_range(r, "levels", LEVELS_RANGE)?,
+        seed: in_range(r, "seed", SEED_RANGE)?,
+    })
+}
+
+// ---------------------------------------------------------------- collect (includes)
+
+/// A definition and the directory its relative paths resolve against (the file that holds it).
+#[derive(Clone, Drop)]
+struct Def {
+    val: OwnedVal,
+    dir: String,
+}
+
+impl Def {
+    fn new(val: &Val, dir: &str) -> Def {
+        Def { val: val.to_owned_val(), dir: dir.to_string() }
+    }
+}
+
+/// How many files and bytes the includes of a scene may read: files that each include the next one twice would double
+/// them. And how deep files may include each other: the reader calls itself for each level.
+const MAX_INCLUDES: usize = 1000;
+const MAX_INCLUDED_BYTES: usize = 50_000_000;
+const MAX_DEPTH: usize = 100;
+
+/// The merged sections of a file and its includes (later definitions win).
+#[derive(Default)]
+struct Sections {
+    textures: Named<Def>,
+    bumps: Named<Def>,
+    materials: Named<Def>,
+    models: Named<Def>,
+    /// None: no :objects anywhere
+    objects: Option<Vec<Def>>,
+    patches_only: bool,
+    camera: Option<Def>,
+    sky: Option<Def>,
+    render: Option<Def>,
+    /// how many files were included, and their bytes
+    includes: usize,
+    included_bytes: usize,
+}
+
+impl Sections {
+    /// Adds what `later` defines, which wins over what is here.
+    fn merge(self, later: Sections) -> Sections {
+        let objects = match (self.objects, later.objects) {
+            (Some(mut objects), Some(more)) => {
+                objects.extend(more);
+                Some(objects)
+            }
+            (objects, more) => objects.or(more),
+        };
+        Sections {
+            textures: self.textures.merge(later.textures),
+            bumps: self.bumps.merge(later.bumps),
+            materials: self.materials.merge(later.materials),
+            models: self.models.merge(later.models),
+            objects,
+            patches_only: self.patches_only || later.patches_only,
+            camera: later.camera.or(self.camera),
+            sky: later.sky.or(self.sky),
+            render: later.render.or(self.render),
+            includes: self.includes + later.includes,
+            included_bytes: self.included_bytes + later.included_bytes,
+        }
+    }
+}
+
+/// The include cycle as file names: from the first visit of `target` down the stack, back to `target`.
+fn chain(stack: &[String], target: &str) -> String {
+    let from = stack.iter().position(|s| s == target).unwrap_or(0);
+    let names: Vec<String> = stack[from..].iter().map(|s| file_name(s)).chain([file_name(target)]).collect();
+    names.join(" -> ")
+}
+
+/// The sections of a file: those of its includes, in order, then its own. `stack` has the real paths of the files being
+/// read, this one last.
+fn collect(file: &str, root: &Val, stack: &[String]) -> Result<Sections> {
+    if !root.is_map() {
+        return Err(SceneFile(format!("{}: expected a map at top level, got {}", file, root.kind())));
+    }
+    root.allow_only(&["include", "camera", "sky", "render", "textures", "bumps", "materials", "models", "objects", "patches-only"])?;
+    let dir = parent(&stack[stack.len() - 1]);
+    let mut sections = Sections::default();
+    if let Some(include) = root.get("include")? {
+        for name in include.list()? {
+            sections = sections.merge(included(&name, &dir, stack)?);
+            if sections.includes > MAX_INCLUDES || sections.included_bytes > MAX_INCLUDED_BYTES {
+                return Err(name.error(&format!("more than {} files or {} bytes included", MAX_INCLUDES, MAX_INCLUDED_BYTES)));
+            }
+        }
+    }
+    let named = |key: &str| -> Result<Named<Def>> {
+        let mut defs = Named::default();
+        if let Some(section) = root.get(key)? {
+            for (name, val) in section.entries()? {
+                defs.put(name, Def::new(&val, &dir));
+            }
+        }
+        Ok(defs)
+    };
+    let one = |key: &str| root.opt(key, |val| Ok(Def::new(val, &dir)));
+    Ok(sections.merge(Sections {
+        textures: named("textures")?,
+        bumps: named("bumps")?,
+        materials: named("materials")?,
+        models: named("models")?,
+        objects: root.opt("objects", |objects| Ok(objects.list()?.iter().map(|val| Def::new(val, &dir)).collect()))?,
+        camera: one("camera")?,
+        sky: one("sky")?,
+        render: one("render")?,
+        patches_only: root.opt("patches-only", |v| v.boolean())?.unwrap_or(false),
+        includes: 0,
+        included_bytes: 0,
+    }))
+}
+
+/// The sections of an included file, named relative to `dir`.
+fn included(name: &Val, dir: &str, stack: &[String]) -> Result<Sections> {
+    let given = name.str()?;
+    let file = real_path(&resolve(dir, &given));
+    if stack.contains(&file) {
+        return Err(name.error(&format!("include cycle: {}", chain(stack, &file))));
+    }
+    if !is_file(&file) {
+        return Err(name.error(&format!("include not found: {}", given)));
+    }
+    if stack.len() > MAX_DEPTH {
+        return Err(name.error(&format!("files included more than {} deep", MAX_DEPTH)));
+    }
+    let text = name.blamed(read_text(&file))?;
+    let doc = edn::parse(&text, &file)?;
+    let sections = collect(&file, &Val::root(&doc, &file), &[stack, &[file.clone()]].concat())?;
+    Ok(Sections { includes: sections.includes + 1, included_bytes: sections.included_bytes + text.len(), ..sections })
+}
+
+/// The :render block of a file: Err = usage message.
+pub fn read_render(file: &str) -> Result<Render> {
+    if !is_file(file) {
+        return Err(Usage(format!("scene file not found: {}", file)));
+    }
+    let render = || {
+        let doc = edn::parse(&read_text(file)?, file)?;
+        let sections = collect(file, &Val::root(&doc, file), &[real_path(file)])?;
+        sections.render.as_ref().map_or(Ok(Render::default()), |def| views_render(&def.val.view()))
+    };
+    render().map_err(Error::into_usage)
+}
+
+// ---------------------------------------------------------------- camera
+
+/// The :camera map, checked.
+fn views_camera(cam: &Val, aspect: f64) -> Result<Camera> {
+    cam.allow_only_renamed(&[("lookfrom", "from"), ("lookat", "at"), ("vup", "up"), ("focus-dist", "focus")],
+        &["from", "at", "up", "vfov", "aperture", "focus"])?;
+    let from = cam.req("from")?.vec3()?;
+    let at_val = cam.req("at")?;
+    let at = at_val.vec3()?;
+    let up_val = cam.get("up")?;
+    let up = up_val.as_ref().map_or(Ok(V3::Y), |v| v.vec3())?;
+    let vfov_val = cam.req("vfov")?;
+    let vfov = vfov_val.positive()?;
+    if vfov >= 180.0 {
+        return Err(vfov_val.error(&format!("must be < 180, got {}", double_str(vfov))));
+    }
+    let aperture = cam.opt("aperture", |v| v.non_negative())?.unwrap_or(0.0);
+    let back = from - at;
+    let dist = back.length();
+    if dist == 0.0 {
+        return Err(at_val.error("must differ from :from"));
+    }
+    let focus = cam.opt("focus", |v| v.positive())?.unwrap_or(dist);
+    let up_val = up_val.unwrap_or(cam.clone());
+    if up.length() == 0.0 {
+        return Err(up_val.error("must be non-zero"));
+    }
+    if up.cross(back).length() <= 1e-12 * dist * up.length() {
+        return Err(up_val.error("must not be parallel to :from - :at"));
+    }
+    Ok(Camera::new(&View { from, at, up, vfov, aperture, focus }, aspect))
+}
+
+// ---------------------------------------------------------------- sky
+
+/// The :sky map.
+fn views_sky(sky: &Val) -> Result<Sky> {
+    sky.allow_only(&["horizon", "zenith", "intensity", "band", "stops"])?;
+    let intensity = sky.opt("intensity", |v| v.non_negative())?.unwrap_or(1.0);
+    if let Some(stops) = sky.get("stops")? {
+        if !sky.present(&["horizon", "zenith", "band"])?.is_empty() {
+            return Err(sky.error(":stops cannot be combined with :horizon, :zenith or :band"));
+        }
+        return Ok(Sky { intensity, stops: stops.blamed(sky_stops(&stops))?, ..Sky::daylight() });
+    }
+    let (horizon, zenith) = (sky.req("horizon")?.colour()?, sky.req("zenith")?.colour()?);
+    let band = sky.opt("band", |v| v.nums::<2>())?.unwrap_or([0.0, 1.0]);
+    let [low, high] = band;
+    if !(0.0 <= low && low < high && high <= 1.0) {
+        return Err(sky.error(&format!("sky band must satisfy 0 <= lo < hi <= 1: {}, {}", double_str(low), double_str(high))));
+    }
+    Ok(Sky { horizon, zenith, intensity, band, stops: Vec::new() })
+}
+
+/// :stops, a vector of [t [r g b]] with t increasing.
+fn sky_stops(v: &Val) -> Result<Vec<SkyStop>> {
+    let stops = v.list()?.iter().map(|stop| match stop.list()?.as_slice() {
+        [t, colour] => {
+            let colour = colour.vec3()?;
+            Ok(SkyStop { t: t.num()?, colour })
+        }
+        _ => Err(stop.error("sky stop is [t [r g b]]")),
+    }).collect::<Result<Vec<_>>>()?;
+    if stops.len() < 2 || stops.len() > 8 {
+        return fail(format!("sky stops: need 2..8, got {}", stops.len()));
+    }
+    let mut previous = -1.0;
+    for SkyStop { t, colour } in &stops {
+        if !(0.0 <= *t && *t <= 1.0 && *t > previous) {
+            return fail(format!("sky stop t must be increasing in [0,1]: {}", double_str(*t)));
+        }
+        if !colour.to_array().iter().all(|c| c.is_finite() && *c >= 0.0) {
+            return fail("sky stop colour must be finite and >= 0");
+        }
+        previous = *t;
+    }
+    Ok(stops)
+}
+
+// ---------------------------------------------------------------- objects
+
+/// The scene being built, and what its objects refer to by name.
+struct Stage {
+    scene: Scene,
+    materials: Named<Material>,
+    models: Named<Model>,
+    /// the models already in the scene, by name and turn, shared by all objects that only move and scale them
+    placed: HashMap<(String, [u64; 3]), usize>,
+    patches_only: bool,
+}
+
+impl Stage {
+    /// Adds one entry of :objects.
+    fn add_object(&mut self, def: &Def, index: usize) -> Result<()> {
+        let object = &def.val.view();
+        object.allow_only(&geometry::object_keys(object)?)?;
+        if object.present(&["sphere", "model", "shape", "patches"])?.len() != 1 {
+            return Err(object.error("expected exactly one of :sphere :model :shape :patches"));
+        }
+        let sphere = object.get("sphere")?;
+        if sphere.is_some() {
+            if self.patches_only {
+                return Err(SceneFile(format!("{}: patches-only scene contains a sphere at :objects[{}]", object.location(), index)));
+            }
+            for key in ["at", "rotate", "scale", "deform", "epsilon"] {
+                if let Some(v) = object.get(key)? {
+                    return Err(v.error("not allowed on a :sphere object"));
+                }
+            }
+        }
+        let material = self.materials.lookup("material", &object.req("material")?)?.clone();
+        if let Some(sphere) = sphere {
+            sphere.allow_only(&["center", "radius"])?;
+            let center = sphere.req("center")?.vec3()?;
+            self.scene.add_sphere(center, sphere.req("radius")?.positive()?, material);
+            return Ok(());
+        }
+        // :epsilon is checked but not used: Newton has one fixed tolerance
+        object.opt("epsilon", |v| v.positive())?;
+        let Some(name) = object.get("model")? else {
+            let patches = geometry::shape_geometry(object, &def.dir).and_then(|patches| geometry::place(object, patches));
+            let patches = object.blamed(patches)?;
+            self.add_shape(patches, geometry::object_space(object)?, material);
+            return Ok(());
+        };
+        let model = self.models.lookup("model", &name)?;
+        let upright = || object.blamed(normalized(&model.patches, &model.pose));
+        if !geometry::is_copy(object)? {
+            let patches = object.blamed(geometry::place(object, upright()?))?;
+            self.add_shape(patches, geometry::object_space(object)?, material);
+            return Ok(());
+        }
+        // a body has a centre and one scale: only a turn changes the model's patches
+        let turn = geometry::turn(object)?;
+        let at = object.opt("at", |v| v.vec3())?.unwrap_or(V3::ZERO);
+        let scale = object.opt("scale", |v| v.positive())?.unwrap_or(1.0);
+        let key = (name.kw()?.to_string(), turn.to_array().map(f64::to_bits));
+        let forest = match self.placed.get(&key) {
+            Some(&forest) => forest,
+            None => {
+                let forest = self.scene.add_model(geometry::turned_patches(upright()?, turn));
+                self.placed.insert(key, forest);
+                forest
+            }
+        };
+        self.scene.add_body(forest, Placement { center: at, scale }, geometry::object_space(object)?, material);
+        Ok(())
+    }
+
+    /// Adds patches that are already where they belong.
+    fn add_shape(&mut self, patches: Vec<Patch>, space: ObjectSpace, material: Material) {
+        let forest = self.scene.add_model(patches);
+        self.scene.add_body(forest, Placement { center: V3::ZERO, scale: 1.0 }, space, material);
+    }
+}
+
+fn scene_name(path: &str) -> String {
+    let n = file_name(path);
+    n.strip_suffix(".scene.edn").unwrap_or(&n).to_string()
+}
+
+/// Reads and builds a scene file.
+pub fn load(file: &str, aspect: f64) -> Result<Built> {
+    let doc = edn::parse(&read_text(file)?, file)?;
+    let root = Val::root(&doc, file);
+    let sections = collect(file, &root, &[real_path(file)])?;
+    let camera = sections.camera.as_ref().ok_or_else(|| root.error("missing :camera"))?;
+    let objects = sections.objects.as_ref().ok_or_else(|| root.error("missing :objects"))?;
+    if let Some(render) = &sections.render {
+        views_render(&render.val.view())?;
+    }
+    let sky = sections.sky.as_ref().map_or(Ok(Sky::daylight()), |def| views_sky(&def.val.view()))?;
+    let textures = sections.textures.read(|def| Ok(Arc::new(looks::texture_def(&def.val.view(), &def.dir)?)))?;
+    let bumps = sections.bumps.read(|def| Ok(Arc::new(looks::bump_def(&def.val.view(), &def.dir)?)))?;
+    let materials = sections.materials.read(|def| looks::material_def(&def.val.view(), &textures, &bumps))?;
+    let models = sections.models.read(|def| geometry::model_def(&def.val.view(), &def.dir))?;
+    let camera = views_camera(&camera.val.view(), aspect)?;
+    let mut stage = Stage { scene: Scene::new(), materials, models, placed: HashMap::new(), patches_only: sections.patches_only };
+    for (index, def) in objects.iter().enumerate() {
+        stage.add_object(def, index)?;
+    }
+    Ok(Built { name: scene_name(file), scene: stage.scene, camera, sky })
+}

@@ -1,0 +1,87 @@
+//! Surface render mode: primary rays, one hit per pixel,
+//! shaded by its normal.
+
+use crate::io::png::{Image, Rgb8};
+use crate::math::libm::{self, max};
+use crate::math::ray::Ray;
+use crate::math::vec3::{v3, V3};
+use crate::render::bvh::Bvh;
+use crate::render::packed::Packed;
+use crate::render::parallel;
+use crate::render::trace::{Hit, Start, Tracer};
+use crate::scene::camera::Camera;
+use crate::shading::sky::Sky;
+
+/// The objects' colours, in turn (0x36b3d5, 0xf2af5c, 0xb381f5, 0x5acfa3, 0xe080ab).
+const PALETTE: [Rgb8; 5] = [Rgb8 { r: 0x36, g: 0xb3, b: 0xd5 }, Rgb8 { r: 0xf2, g: 0xaf, b: 0x5c },
+    Rgb8 { r: 0xb3, g: 0x81, b: 0xf5 }, Rgb8 { r: 0x5a, g: 0xcf, b: 0xa3 }, Rgb8 { r: 0xe0, g: 0x80, b: 0xab }];
+
+/// Rays of one job.
+const RAY_CHUNK: usize = 1024;
+
+/// One ray per pixel centre, row-major from the top row.
+pub fn primary_rays(c: &Camera, width: usize, height: usize) -> Vec<Ray> {
+    let middle = |pixel: usize, pixels: usize| (pixel as f64 + 0.5) / pixels as f64;
+    (0..height).flat_map(|y| (0..width).map(move |x| c.central_ray(middle(x, width), 1.0 - middle(y, height)))).collect()
+}
+
+/// The hit of every ray (None = miss).
+pub fn trace_rays(scene: &Packed, tree: &Bvh, rays: &[Ray], threads: usize) -> Vec<Option<Hit>> {
+    let chunks: Vec<&[Ray]> = rays.chunks(RAY_CHUNK).collect();
+    let hits = parallel::map(chunks.len(), threads, || Tracer::new(scene, tree), |tracer, job| {
+        chunks[job].iter().map(|ray| tracer.hit(ray, Start::CAMERA)).collect::<Vec<_>>()
+    });
+    hits.into_iter().flatten().collect()
+}
+
+// ---------------------------------------------------------------- shading
+
+/// x rounded half up: floor(x + 1/2) in exact arithmetic, NaN -> 0.
+fn round(x: f64) -> i32 {
+    let f = x.floor();
+    let r = if x - f >= 0.5 { f + 1.0 } else { f };
+    r as i32
+}
+
+fn byte(x: f64) -> u8 {
+    round(x).clamp(0, 255) as u8
+}
+
+/// The surface shading: towards the light, the light's parts, and the half width of a grid line.
+const LIGHT: V3 = v3(-0.45, 0.6, 0.78);
+const AMBIENT: f64 = 0.28;
+const DIFFUSE: f64 = 0.75;
+const HIGHLIGHT: f64 = 0.24;
+const SHININESS: u32 = 18;
+const GRID_CELLS: f64 = 8.0;
+const GRID_LINE: f64 = 0.015;
+
+/// The object's colour under one light, with a highlight and, on a patch, the lines of an 8 x 8 grid in (u, v).
+fn shade_hit(colour: Rgb8, hit: &Hit) -> Rgb8 {
+    let lambert = max(0.0, hit.n.dot(LIGHT));
+    let on_grid = |w: f64| {
+        let cell = w * GRID_CELLS;
+        (cell - cell.round_ties_even()).abs() < GRID_LINE
+    };
+    let line = hit.patch >= 0 && (on_grid(hit.u) || on_grid(hit.v));
+    let exposure = (AMBIENT + DIFFUSE * lambert) * if line { 0.50 } else { 1.0 };
+    let specular = HIGHLIGHT * libm::power(max(0.0, hit.n.z), SHININESS);
+    let channel = |x: u8| byte((x as f64) * exposure + 255.0 * specular);
+    let [r, g, b] = [colour.r, colour.g, colour.b].map(channel);
+    Rgb8 { r, g, b }
+}
+
+fn sky_colour(sky: &Sky, direction: V3) -> Rgb8 {
+    let [r, g, b] = (sky.light(direction, V3::ONE) * 255.0).to_array().map(byte);
+    Rgb8 { r, g, b }
+}
+
+/// The image, top row first.
+pub fn shade_surface(hits: &[Option<Hit>], rays: &[Ray], width: usize, height: usize) -> Image {
+    let sky = Sky::daylight();
+    let pixels = hits.iter().zip(rays).map(|(hit, ray)| match hit {
+        Some(hit) => shade_hit(PALETTE[hit.obj % PALETTE.len()], hit),
+        None => sky_colour(&sky, ray.dir),
+    }).collect();
+    Image { width, height, pixels }
+}

@@ -1,0 +1,193 @@
+//! The packed scene the tracer reads: one adaptive quadtree per patch, all of
+//! them in two arrays: the parts, and the boxes of each four quarters.
+
+use crate::bezier::counters::Counters;
+use crate::bezier::newton::VERIFY_REL;
+use crate::bezier::patch::{Cell, Patch, Powers};
+use crate::bezier::tile::Tile;
+use crate::math::aabb::{Aabb, AabbX4};
+use crate::math::lanes::RayX4;
+use crate::math::libm::max;
+use crate::math::vec3::V3;
+use crate::scene::world::{Body, Object, Scene, Shape};
+use crate::shading::lamps::{Lamp, Lamps, Target, TurnedBox};
+use crate::shading::material::{MatKind, Material};
+use crate::shading::perlin::Perlin;
+use crate::shading::sky::Sky;
+use std::ops::Range;
+
+/// The tree: a cell is split until its sub-patch is flat to TAU in the world, at the size of the model's largest copy,
+/// or the depth is levels - 1. A copy whose radius is smaller or larger than SIZES counts as one of that size: small ones
+/// would get cells too coarse to be fast, large ones more cells than help.
+pub const TAU: f64 = 1e-3;
+const SIZES: (f64, f64) = (0.4, 2.0);
+
+/// A part of a patch in its quadtree.
+#[derive(Clone, Copy)]
+pub struct Part {
+    pub cell: Cell,
+    pub contents: Contents,
+}
+
+#[derive(Clone, Copy)]
+pub enum Contents {
+    Flat(Tile),
+    Split(Quarters),
+}
+
+/// The four quarters of a part: their boxes are boxes[boxes], and they are parts[first..first + 4].
+#[derive(Clone, Copy)]
+pub struct Quarters {
+    boxes: u32,
+    pub first: u32,
+}
+
+/// A patch as the tracer reads it: the patch in both forms, its quadtree, and how far a verified
+/// root may lie from it.
+pub struct Surface {
+    pub patch: Patch,
+    pub powers: Powers,
+    /// the whole patch as a part
+    pub root: u32,
+    pub tolerance: f64,
+}
+
+/// A walk down from one part: the flat cells whose boxes, and all boxes above them, a ray enters.
+pub struct Cells<'a> {
+    scene: &'a Packed,
+    /// the parts still to visit, the next on top, and where the ray enters each
+    pending: &'a mut Vec<(u32, f64)>,
+}
+
+impl<'a> Cells<'a> {
+    pub fn of(scene: &'a Packed, part: u32, t_min: f64, pending: &'a mut Vec<(u32, f64)>) -> Cells<'a> {
+        pending.clear();
+        pending.push((part, t_min));
+        Cells { scene, pending }
+    }
+
+    /// The next cell the ray enters within `reach`, which may shrink from call to call.
+    pub fn next_cell(&mut self, ray: &RayX4, t_min: f64, reach: f64, count: &mut Counters) -> Option<(Cell, &'a Tile)> {
+        while let Some((part, entry)) = self.pending.pop() {
+            if entry > reach {
+                continue;
+            }
+            let Part { cell, contents } = &self.scene.parts[part as usize];
+            let Quarters { boxes, first } = match contents {
+                Contents::Split(quarters) => *quarters,
+                Contents::Flat(tile) => {
+                    count.leaves += 1;
+                    return Some((*cell, tile));
+                }
+            };
+            let entries = self.scene.boxes[boxes as usize].entry(ray, t_min, reach);
+            count.node_boxes += 4;
+            for k in [3, 2, 1, 0] {
+                if entries[k] < f64::INFINITY {
+                    self.pending.push((first + k as u32, entries[k]));
+                }
+            }
+        }
+        None
+    }
+}
+
+pub struct Packed {
+    /// every forest's surfaces, forest after forest
+    pub surfaces: Vec<Surface>,
+    /// per forest: its range of `surfaces`
+    pub forests: Vec<Range<usize>>,
+    /// every patch's quadtree, the quarters of one part side by side
+    pub parts: Vec<Part>,
+    /// the boxes of four quarters each, in the patch's space
+    boxes: Vec<AabbX4>,
+    pub objects: Vec<Object>,
+    pub materials: Vec<Material>,
+    pub perlin: Perlin,
+    pub sky: Sky,
+    pub lamps: Lamps,
+}
+
+/// The padded box of a cell's part of the patch.
+pub fn cell_box(patch: &Patch, cell: Cell) -> Aabb {
+    Aabb::of(patch.restrict(cell).points()).widened()
+}
+
+/// The contents of a cell: its tile when it is `flat` enough or no `levels` are left, or its quarters, added to `parts`
+/// with all that is in them.
+fn contents(patch: &Patch, cell: Cell, flat: f64, levels: usize, parts: &mut Vec<Part>, boxes: &mut Vec<AabbX4>) -> Contents {
+    // (a flatness that is not a number is no reason to split)
+    if levels == 0 || !(patch.restrict(cell).flatness() > flat) {
+        return Contents::Flat(Tile::of(patch, cell));
+    }
+    let split = Quarters { boxes: boxes.len() as u32, first: parts.len() as u32 };
+    let quarters = cell.quarters();
+    boxes.push(AabbX4::of(&quarters.map(|quarter| cell_box(patch, quarter))));
+    // side by side first, what is in them after all four
+    parts.extend(quarters.map(|cell| Part { cell, contents: Contents::Split(split) }));
+    for (k, quarter) in quarters.into_iter().enumerate() {
+        parts[split.first as usize + k].contents = contents(patch, quarter, flat, levels - 1, parts, boxes);
+    }
+    Contents::Split(split)
+}
+
+/// The glowing objects, as targets.
+fn lamps(scene: &Scene) -> Vec<Lamp> {
+    let glows = |object: &&Object| scene.materials[object.material].kind == MatKind::Emissive;
+    let lamp = |object: &Object| {
+        let target = match &object.shape {
+            Shape::Sphere(sphere) => Target::Ball(*sphere),
+            Shape::Body(Body { forest, place, space }) => {
+                let points = scene.forests[*forest].patches.iter().flat_map(|patch| patch.points());
+                Target::Box(TurnedBox::around(space.axes, points.map(|p| place.scale * p + place.center)))
+            }
+        };
+        Lamp { target, light: scene.materials[object.material].albedo.dot(V3::ONE) / 3.0 }
+    };
+    scene.objects.iter().filter(glows).map(lamp).collect()
+}
+
+/// Per forest, the scale of its largest copy.
+fn largest_scales(scene: &Scene) -> Vec<f64> {
+    let mut largest = vec![0.0; scene.forests.len()];
+    for object in &scene.objects {
+        if let Shape::Body(Body { forest, place, .. }) = object.shape {
+            largest[forest] = max(largest[forest], place.scale);
+        }
+    }
+    largest
+}
+
+/// The distance of the patches' furthest control point from their centroid.
+fn radius(patches: &[Patch]) -> f64 {
+    let points = || patches.iter().flat_map(Patch::points);
+    let centre = points().fold(V3::ZERO, |sum, p| sum + p) / (16 * patches.len()) as f64;
+    points().fold(0.0, |radius, p| max(radius, (p - centre).length()))
+}
+
+/// How flat the cells of a model must be, in its own space, when its largest copy has this scale.
+fn flatness_limit(patches: &[Patch], scale: f64) -> f64 {
+    let size = radius(patches) * scale;
+    TAU / scale * if size > 0.0 { size / size.clamp(SIZES.0, SIZES.1) } else { 1.0 }
+}
+
+/// Packs the scene under its sky; `levels` caps the depth of every patch's tree at levels - 1.
+pub fn pack(scene: Scene, sky: Sky, levels: usize) -> Packed {
+    let (mut parts, mut boxes) = (Vec::new(), Vec::new());
+    let (mut surfaces, mut forests) = (Vec::new(), Vec::new());
+    for (forest, scale) in scene.forests.iter().zip(largest_scales(&scene)) {
+        let first = surfaces.len();
+        let flat = flatness_limit(&forest.patches, scale);
+        for patch in &forest.patches {
+            let root = parts.len();
+            parts.push(Part { cell: Cell::WHOLE, contents: Contents::Split(Quarters { boxes: 0, first: 0 }) });
+            parts[root].contents = contents(patch, Cell::WHOLE, flat, levels - 1, &mut parts, &mut boxes);
+            let tolerance = VERIFY_REL * patch.diagonal();
+            surfaces.push(Surface { patch: *patch, powers: Powers::of(patch), root: root as u32, tolerance });
+        }
+        forests.push(first..surfaces.len());
+    }
+    let lamps = Lamps::new(lamps(&scene), sky.mean());
+    Packed { surfaces, forests, parts, boxes, objects: scene.objects, materials: scene.materials,
+             perlin: Perlin::default_tables(), sky, lamps }
+}

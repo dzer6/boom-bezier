@@ -1,0 +1,43 @@
+//! Text files, their lines and their words.
+
+use crate::io::error::{Failure, Result};
+use std::io::Write;
+
+/// Prints a line. A reader that has gone (`| head -1`) does not stop the program, which has files to write.
+pub fn say(line: &str) {
+    let _ = writeln!(std::io::stdout(), "{}", line);
+}
+
+/// ASCII blanks: space, \t, \n, \x0B, \f, \r.
+fn is_ws(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n' | '\u{b}' | '\u{c}' | '\r')
+}
+
+/// The words of a line, cut at ASCII blanks.
+pub fn words(s: &str) -> Vec<&str> {
+    s.split(is_ws).filter(|word| !word.is_empty()).collect()
+}
+
+/// Unicode White_Space without the no-break spaces and U+0085, plus the information separators U+001C..U+001F.
+pub fn is_blank(c: char) -> bool {
+    matches!(c, '\u{1c}'..='\u{1f}') || (c.is_whitespace() && !matches!(c, '\u{85}' | '\u{a0}' | '\u{2007}' | '\u{202f}'))
+}
+
+/// s without the blanks (`is_blank`) at its ends.
+pub fn strip(s: &str) -> &str {
+    s.trim_matches(is_blank)
+}
+
+/// The lines of a text (\n, \r and \r\n end a line).
+pub fn lines_of(text: &str) -> Vec<String> {
+    let mut lines: Vec<String> = text.replace("\r\n", "\n").split(['\n', '\r']).map(String::from).collect();
+    // what follows the last line end is a line only when there is something
+    if lines.last().is_some_and(|line| line.is_empty()) {
+        lines.pop();
+    }
+    lines
+}
+
+pub fn read_text(path: &str) -> Result<String> {
+    std::fs::read_to_string(path).map_err(|e| Failure(format!("cannot read {}: {}", path, e)))
+}

@@ -1,0 +1,15 @@
+{:camera {:from [0 3 9] :at [0 1 0] :vfov 35 :aperture 0.05 :focus 9}
+ :render {:width 160 :height 120 :samples 8 :seed 3 :levels 6}
+ :models {:teapot {:bpt "../../../models/teapotrim.bpt" :transform :teapot}
+          :cup {:bpt "../../../models/teacup.bpt" :transform :teacup}
+          :raw {:bpt "../../../models/teaspoon.bpt"}}
+ :materials {:ground {:lambertian [0.5 0.5 0.5]} :m {:lambertian [0.4 0.2 0.1]} :glass {:dielectric 1.5}
+             :steel {:metal [0.7 0.6 0.5] :fuzz 0.02}}
+ :objects [{:sphere {:center [0 -1000 0] :radius 1000} :material :ground}
+           {:model :teapot :at [0 1 0] :scale 1.9 :material :m}
+           {:model :cup :at [3 0.2 0] :scale 0.4 :material :glass}
+           {:model :teapot :at [-3 1 0] :rotate [0 30 0] :scale 1.9 :material :steel}
+           {:model :cup :at [1.5 0.5 2] :scale [0.5 0.3 0.5] :material :m}
+           {:model :raw :at [-1.5 0.5 2] :scale 0.6 :material :steel}
+           {:model :teapot :at [1 1 -3] :scale 1.5 :deform [{:taper {:axis :y :factor 0.4}}] :material :m}
+           {:patches "../../../models/teacup.bpt" :at [4 1 2] :scale 0.3 :material :glass}]}

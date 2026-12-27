@@ -1,0 +1,259 @@
+//! Closed solids and planar faces as bicubic patches (docs/scene-files.md). The
+//! order of the operations is part of the result: another order rounds differently. Errors exit with 1.
+
+use crate::bezier::patch::Patch;
+use crate::io::error::{fail, Result};
+use crate::io::numbers::double_str;
+use crate::math::libm;
+use crate::math::vec3::{v3, Axis, V3};
+
+/// A face whose plane passes this close to the solid's centre is degenerate.
+const FACE_TOL: f64 = 1e-12;
+/// How far a vertex on a face's plane may lie from it.
+const PLANE_TOL: f64 = 1e-9;
+/// How far a corner of an outline may lie off its plane, as a part of its size.
+const OUTLINE_TOL: f64 = 1e-3;
+pub const SIGNS: [f64; 2] = [-1.0, 1.0];
+
+fn midpoint(a: V3, b: V3) -> V3 {
+    (a + b) * 0.5
+}
+
+fn mean(pts: &[V3]) -> V3 {
+    pts.iter().fold(V3::ZERO, |c, &p| c + p) * (1.0 / (pts.len() as f64))
+}
+
+fn require_positive(v: &[f64]) -> Result<()> {
+    match v.iter().find(|x| !(**x > 0.0) || x.is_infinite()) {
+        Some(x) => fail(format!("size must be positive and finite: {}", double_str(*x))),
+        None => Ok(()),
+    }
+}
+
+/// A flat face: one fan about its centre when it is convex, else a fan per triangle.
+pub fn polygon(verts: &[V3]) -> Result<Vec<Patch>> {
+    if verts.len() < 3 {
+        return fail("polygon needs at least 3 vertices");
+    }
+    let (n, len) = (area(verts), verts.len());
+    let size = verts.iter().fold(0.0, |size, &p| libm::max(size, (p - verts[0]).length()));
+    if n.length() <= FACE_TOL * size * size {
+        return fail("polygon has no area");
+    }
+    let normal = n.direction();
+    if verts.iter().any(|&p| (p - verts[0]).dot(normal).abs() > OUTLINE_TOL * size) {
+        return fail("the corners of a polygon must lie in one plane");
+    }
+    if crosses_itself(verts, n) {
+        return fail(CROSSED);
+    }
+    let turns_in = |i: usize| (verts[(i + 1) % len] - verts[i]).cross(verts[(i + 2) % len] - verts[i]).dot(n) < -FACE_TOL * n.dot(n);
+    if !(0..len).any(turns_in) {
+        return Ok(fan(verts));
+    }
+    Ok(triangles(verts, n)?.iter().flat_map(|triangle| fan(triangle)).collect())
+}
+
+const CROSSED: &str = "polygon outline crosses itself";
+
+/// Whether two sides of an outline with normal n cross between their ends.
+fn crosses_itself(verts: &[V3], n: V3) -> bool {
+    let side = |k: usize| (verts[k], verts[(k + 1) % verts.len()]);
+    let least = FACE_TOL * n.dot(n);
+    let apart = |(a, b): (V3, V3), (c, d): (V3, V3)| {
+        let turn = |p: V3| (b - a).cross(p - a).dot(n);
+        (turn(c) > least && turn(d) < -least) || (turn(c) < -least && turn(d) > least)
+    };
+    (0..verts.len()).any(|i| (0..i).any(|j| apart(side(i), side(j)) && apart(side(j), side(i))))
+}
+
+/// A quad per vertex: the vertex, the midpoints of its two sides and the centre.
+fn fan(verts: &[V3]) -> Vec<Patch> {
+    let (n, centre) = (verts.len(), mean(verts));
+    (0..n).map(|i| {
+        let (previous, vertex, next) = (verts[(i + n - 1) % n], verts[i], verts[(i + 1) % n]);
+        Patch::bilinear(vertex, midpoint(vertex, next), centre, midpoint(previous, vertex))
+    }).collect()
+}
+
+/// The triangles of an outline with normal n: corners that hold no other vertex are cut off until three are left.
+fn triangles(outline: &[V3], n: V3) -> Result<Vec<[V3; 3]>> {
+    let turn = |a: V3, b: V3, c: V3| (b - a).cross(c - a).dot(n);
+    let mut rest = outline.to_vec();
+    let mut out = Vec::new();
+    while rest.len() >= 3 {
+        let corners = rest.len();
+        let corner = |i: usize| [rest[(i + corners - 1) % corners], rest[i], rest[(i + 1) % corners]];
+        let is_ear = |i: usize| {
+            let [a, b, c] = corner(i);
+            let holds = |p: V3| turn(a, b, p) >= 0.0 && turn(b, c, p) >= 0.0 && turn(c, a, p) >= 0.0;
+            turn(a, b, c) >= 0.0 && !rest.iter().any(|&p| p != a && p != b && p != c && holds(p))
+        };
+        let Some(ear) = (0..corners).find(|&i| is_ear(i)) else { return fail(CROSSED) };
+        let [a, b, c] = corner(ear);
+        // a vertex on a straight side has no triangle
+        if turn(a, b, c) > 0.0 {
+            out.push([a, b, c]);
+        }
+        rest.remove(ear);
+    }
+    Ok(out)
+}
+
+/// The right-hand normal of an outline, as long as twice its area.
+fn area(cycle: &[V3]) -> V3 {
+    (0..cycle.len()).fold(V3::ZERO, |n, k| n + cycle[k].cross(cycle[(k + 1) % cycle.len()]))
+}
+
+/// Cyclic vertices reversed when the right-hand normal points toward the solid centre.
+fn outward(cycle: &[V3], centre: V3) -> Result<Vec<V3>> {
+    let n = area(cycle);
+    let h = n.dot(mean(cycle) - centre) / n.length();
+    if !(h.abs() > FACE_TOL) {
+        return fail("degenerate face: collinear vertices or solid centroid on its plane");
+    }
+    Ok(if h > 0.0 { cycle.to_vec() } else { cycle.iter().rev().copied().collect() })
+}
+
+fn face_quad(cycle: &[V3], centre: V3) -> Result<Patch> {
+    let face = outward(cycle, centre)?;
+    Ok(Patch::bilinear(face[0], face[1], face[2], face[3]))
+}
+
+fn face_polygon(cycle: &[V3], centre: V3) -> Result<Vec<Patch>> {
+    polygon(&outward(cycle, centre)?)
+}
+
+/// Axis-aligned box [-sx,sx] x [-sy,sy] x [-sz,sz] (half extents), six quads.
+pub fn box_(half: V3) -> Result<Vec<Patch>> {
+    require_positive(&half.to_array())?;
+    let mut patches = Vec::new();
+    for axis in Axis::ALL {
+        let (h, a, b) = axis.coordinates(half);
+        for side in SIGNS {
+            let corners = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]].map(|[p, q]| axis.point(side * h, p * a, q * b));
+            patches.push(face_quad(&corners, V3::ZERO)?);
+        }
+    }
+    Ok(patches)
+}
+
+/// Square base (half-size) in y=0, apex (0,height,0): 16 patches.
+pub fn pyramid(half: f64, height: f64) -> Result<Vec<Patch>> {
+    require_positive(&[half, height])?;
+    let base = [v3(-half, 0.0, -half), v3(half, 0.0, -half), v3(half, 0.0, half), v3(-half, 0.0, half)];
+    let [a, b, c, d] = base;
+    let apex = v3(0.0, height, 0.0);
+    let centre = mean(&[a, b, c, d, apex]);
+    let mut patches = face_polygon(&base, centre)?;
+    for (from, to) in [(a, b), (b, c), (c, d), (d, a)] {
+        patches.extend(face_polygon(&[from, to, apex], centre)?);
+    }
+    Ok(patches)
+}
+
+// ------------------------------------------------------------------ platonic solids
+
+fn golden_ratio() -> f64 {
+    (1.0 + 5.0f64.sqrt()) / 2.0
+}
+
+pub fn cube_vertices() -> Vec<V3> {
+    let mut vertices = Vec::new();
+    for x in SIGNS {
+        for y in SIGNS {
+            for z in SIGNS {
+                vertices.push(v3(x, y, z));
+            }
+        }
+    }
+    vertices
+}
+
+/// The corners of three rectangles about the origin, one in each coordinate plane: (0, +-a, +-b) and its cyclic turns.
+fn rectangle_vertices(a: f64, b: f64) -> Vec<V3> {
+    let mut vertices = Vec::new();
+    for s in SIGNS {
+        for t in SIGNS {
+            vertices.extend([v3(0.0, s * a, t * b), v3(s * a, t * b, 0.0), v3(t * b, 0.0, s * a)]);
+        }
+    }
+    vertices
+}
+
+pub fn tetrahedron() -> Result<Vec<Patch>> {
+    platonic(&[v3(1.0, 1.0, 1.0), v3(1.0, -1.0, -1.0), v3(-1.0, 1.0, -1.0), v3(-1.0, -1.0, 1.0)])
+}
+
+pub fn cube() -> Result<Vec<Patch>> {
+    platonic(&cube_vertices())
+}
+
+pub fn octahedron() -> Result<Vec<Patch>> {
+    platonic(&[v3(1.0, 0.0, 0.0), v3(-1.0, 0.0, 0.0), v3(0.0, 1.0, 0.0), v3(0.0, -1.0, 0.0), v3(0.0, 0.0, 1.0), v3(0.0, 0.0, -1.0)])
+}
+
+pub fn dodecahedron() -> Result<Vec<Patch>> {
+    let mut vertices = cube_vertices();
+    vertices.extend(rectangle_vertices(1.0 / golden_ratio(), golden_ratio()));
+    platonic(&vertices)
+}
+
+pub fn icosahedron() -> Result<Vec<Patch>> {
+    platonic(&rectangle_vertices(1.0, golden_ratio()))
+}
+
+/// The convex solid with these vertices, moved to the unit sphere.
+fn platonic(vertices: &[V3]) -> Result<Vec<Patch>> {
+    let vertices: Vec<V3> = vertices.iter().map(|p| p.unit()).collect();
+    let centre = mean(&vertices);
+    let mut patches = Vec::new();
+    for face in faces_of(&vertices) {
+        patches.extend(face_polygon(&face, centre)?);
+    }
+    Ok(patches)
+}
+
+/// The faces of the convex hull: every plane through three vertices with no vertices on one of its sides.
+fn faces_of(v: &[V3]) -> Vec<Vec<V3>> {
+    let mut seen: Vec<Vec<usize>> = Vec::new();
+    let mut faces = Vec::new();
+    for i in 0..v.len() {
+        for j in i + 1..v.len() {
+            for k in j + 1..v.len() {
+                let normal = (v[j] - v[i]).cross(v[k] - v[i]).unit();
+                let Some(on) = supported(v, v[i], normal) else { continue };
+                if !seen.contains(&on) {
+                    faces.push(angular_order(v, &on, normal));
+                    seen.push(on);
+                }
+            }
+        }
+    }
+    faces
+}
+
+/// The vertices on the plane through `p`, if there are three or more and all others lie on one side of it.
+fn supported(v: &[V3], p: V3, normal: V3) -> Option<Vec<usize>> {
+    let distance = |k: usize| normal.dot(v[k] - p);
+    let above = (0..v.len()).any(|k| distance(k) > PLANE_TOL);
+    let below = (0..v.len()).any(|k| distance(k) < -PLANE_TOL);
+    let on: Vec<usize> = (0..v.len()).filter(|&k| !(distance(k).abs() > PLANE_TOL)).collect();
+    (!(above && below) && on.len() >= 3).then_some(on)
+}
+
+/// The face's vertices sorted by angle around their centroid (-0 before +0).
+fn angular_order(v: &[V3], on: &[usize], n: V3) -> Vec<V3> {
+    let c = mean(&on.iter().map(|&k| v[k]).collect::<Vec<_>>());
+    let e1 = (v[on[0]] - c).unit();
+    let e2 = n.cross(e1);
+    let mut keyed: Vec<(f64, usize)> = on
+        .iter()
+        .map(|&k| {
+            let p = v[k] - c;
+            (libm::atan2(p.dot(e2), p.dot(e1)), k)
+        })
+        .collect();
+    keyed.sort_by(|a, b| a.0.total_cmp(&b.0));
+    keyed.iter().map(|&(_, k)| v[k]).collect()
+}

@@ -1,0 +1,4 @@
+;; objects of size 1, 1e7 from the origin
+{:camera {:from [1e7 1.5 6] :at [1e7 0 0] :vfov 24}
+ :materials {:m {:lambertian [1 1 1]}}
+ :objects [{:shape :torus :R 1 :r 0.4 :rotate [50 0 0] :at [1e7 0 0] :material :m}]}

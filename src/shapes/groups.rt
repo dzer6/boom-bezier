@@ -1,0 +1,33 @@
+//! Patches collected per group of a model file, in first-come order.
+
+use crate::bezier::patch::Patch;
+use std::collections::HashMap;
+use std::hash::Hash;
+
+/// The groups of a file by what their patches have in common: OBJ (group, material) or RIB (surface, colour).
+pub struct Groups<K> {
+    patches: Vec<Vec<Patch>>,
+    /// where in `patches` each group is
+    places: HashMap<K, usize>,
+}
+
+impl<K: Eq + Hash> Groups<K> {
+    pub fn new() -> Groups<K> {
+        Groups { patches: Vec::new(), places: HashMap::new() }
+    }
+
+    /// The patches of the group with `key`, a new group at the end when there is none.
+    pub fn group(&mut self, key: K) -> &mut Vec<Patch> {
+        let new = self.patches.len();
+        let place = *self.places.entry(key).or_insert(new);
+        if place == new {
+            self.patches.push(Vec::new());
+        }
+        &mut self.patches[place]
+    }
+
+    /// Every group's patches, in group order.
+    pub fn into_patches(self) -> Vec<Patch> {
+        self.patches.into_iter().flatten().collect()
+    }
+}

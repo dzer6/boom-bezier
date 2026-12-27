@@ -1,0 +1,158 @@
+//! `Patch`, a bicubic Bézier patch: its parts by de Casteljau, its flatness; `Powers`, its surface and partials. The
+//! order of the operations is part of the result: another order, or a fused multiply-add, rounds differently.
+
+use crate::math::aabb::Aabb;
+use crate::math::lanes::V3x4;
+use crate::math::libm::max;
+use crate::math::vec3::V3;
+
+/// A square cell of a patch's (u, v) domain: lower corner (u0, v0), width w.
+#[derive(Clone, Copy)]
+pub struct Cell {
+    pub u0: f64,
+    pub v0: f64,
+    pub w: f64,
+}
+
+impl Cell {
+    /// The whole domain.
+    pub const WHOLE: Cell = Cell { u0: 0.0, v0: 0.0, w: 1.0 };
+
+    /// The (u, v) of the cell's local parameters (s, t) in [0, 1]^2.
+    pub fn at(self, s: f64, t: f64) -> (f64, f64) {
+        (self.u0 + self.w * s, self.v0 + self.w * t)
+    }
+
+    /// The four halves-by-halves, u running first.
+    pub fn quarters(self) -> [Cell; 4] {
+        let Cell { u0, v0, w } = self;
+        let w = 0.5 * w;
+        [Cell { u0, v0, w }, Cell { u0: u0 + w, v0, w }, Cell { u0, v0: v0 + w, w }, Cell { u0: u0 + w, v0: v0 + w, w }]
+    }
+}
+
+/// One bicubic Bézier patch: rows[i][j] is the control point P(i, j), i along u and j along v.
+#[derive(Clone, Copy)]
+pub struct Patch {
+    pub rows: [[V3; 4]; 4],
+}
+
+impl Patch {
+    /// The patch with P(i, j) = point(i, j).
+    pub fn from_fn(point: impl Fn(usize, usize) -> V3) -> Patch {
+        Patch { rows: std::array::from_fn(|i| std::array::from_fn(|j| point(i, j))) }
+    }
+
+    /// The patch from 48 control values: P(0, 0), P(0, 1), ..., P(3, 3), each x, y, z.
+    pub fn from_slice(values: &[f64]) -> Patch {
+        Patch::from_fn(|i, j| V3::from_slice(&values[(i * 4 + j) * 3..]))
+    }
+
+    /// The flat-sided patch with corners a (0, 0), b (1, 0), c (1, 1), d (0, 1).
+    pub fn bilinear(a: V3, b: V3, c: V3, d: V3) -> Patch {
+        Patch::from_fn(|i, j| {
+            let (u, v) = (i as f64 / 3.0, j as f64 / 3.0);
+            let (not_u, not_v) = (1.0 - u, 1.0 - v);
+            not_u * not_v * a + u * not_v * b + u * v * c + not_u * v * d
+        })
+    }
+
+    /// The patch with every control point moved by f.
+    pub fn map(&self, f: impl Fn(V3) -> V3) -> Patch {
+        Patch::from_fn(|i, j| f(self.rows[i][j]))
+    }
+
+    /// The 16 control points, row after row.
+    pub fn points(&self) -> impl Iterator<Item = V3> + '_ {
+        self.rows.iter().flatten().copied()
+    }
+
+    /// The patch with u and v swapped.
+    pub fn transposed(&self) -> Patch {
+        let [a, b, c, d] = &self.rows;
+        let column = |j: usize| [a[j], b[j], c[j], d[j]];
+        Patch { rows: [column(0), column(1), column(2), column(3)] }
+    }
+
+    fn map_rows(&self, f: impl Fn(&[V3; 4]) -> [V3; 4]) -> Patch {
+        let [a, b, c, d] = &self.rows;
+        Patch { rows: [f(a), f(b), f(c), f(d)] }
+    }
+
+    /// The diagonal of the box of the control points.
+    pub fn diagonal(&self) -> f64 {
+        Aabb::of(self.points()).diagonal()
+    }
+
+    /// The part of the patch over the cell: every column restricted in u, then every row in v.
+    pub fn restrict(&self, Cell { u0, v0, w }: Cell) -> Patch {
+        let in_u = self.transposed().map_rows(|column| restrict_cubic(column, u0, u0 + w)).transposed();
+        in_u.map_rows(|row| restrict_cubic(row, v0, v0 + w))
+    }
+
+    /// The largest distance of a control point from the bilinear patch through the four corners.
+    pub fn flatness(&self) -> f64 {
+        let [[p00, _, _, p01], _, _, [p10, _, _, p11]] = self.rows;
+        let flat = Patch::bilinear(p00, p10, p11, p01);
+        self.points().zip(flat.points()).map(|(p, q)| (p - q).length()).fold(0.0, max)
+    }
+
+    /// The sum of a[i] b[j] P(i, j), point after point.
+    pub fn weighted(&self, a: &[f64; 4], b: &[f64; 4]) -> V3 {
+        let mut sum = V3::ZERO;
+        for (row, a) in self.rows.iter().zip(a) {
+            for (&p, b) in row.iter().zip(b) {
+                sum += a * b * p;
+            }
+        }
+        sum
+    }
+}
+
+/// A patch as powers of u and v, made to be evaluated: S(u, v) = sum of v^j (1, u, u^2, u^3)·columns[j].
+pub struct Powers {
+    columns: [V3x4; 4],
+}
+
+impl Powers {
+    pub fn of(patch: &Patch) -> Powers {
+        let powers = |[a, b, c, d]: &[V3; 4]| [*a, 3.0 * (*b - *a), 3.0 * (*a - 2.0 * *b + *c), *d - *a + 3.0 * (*b - *c)];
+        Powers { columns: patch.map_rows(powers).transposed().rows.map(|column| V3x4::of(powers(&column))) }
+    }
+
+    /// S, dS/du and dS/dv at (u, v): Horner's rule in v, then the sums in u.
+    pub fn at(&self, u: f64, v: f64) -> SurfacePoint {
+        let [a, b, c, d] = self.columns;
+        let quadratic = d * v + c;
+        let linear = quadratic * v + b;
+        let (points, slopes) = (linear * v + a, (d * v + quadratic) * v + linear);
+        let (powers, their_slopes) = ([1.0, u, u * u, u * u * u], [0.0, 1.0, 2.0 * u, 3.0 * u * u]);
+        SurfacePoint { s: points.weighted(powers), su: points.weighted(their_slopes), sv: slopes.weighted(powers) }
+    }
+}
+
+/// S(u, v) and its partials dS/du, dS/dv.
+#[derive(Clone, Copy)]
+pub struct SurfacePoint {
+    pub s: V3,
+    pub su: V3,
+    pub sv: V3,
+}
+
+impl SurfacePoint {
+    /// The unit normal cross(Su, Sv), or zero where it vanishes.
+    pub fn normal(&self) -> V3 {
+        let n = self.su.cross(self.sv);
+        let m = n.length();
+        n * if m == 0.0 { 0.0 } else { 1.0 / m }
+    }
+}
+
+/// The control points of the cubic restricted to [a, b]: its blossom at (a, a, a), (a, a, b), (a, b, b), (b, b, b),
+/// by de Casteljau.
+fn restrict_cubic([p0, p1, p2, p3]: &[V3; 4], a: f64, b: f64) -> [V3; 4] {
+    let first = |t: f64| [p0.lerp(*p1, t), p1.lerp(*p2, t), p2.lerp(*p3, t)];
+    let blossom = |[p, q, r]: [V3; 3], s: f64, t: f64| p.lerp(q, s).lerp(q.lerp(r, s), t);
+    let (in_a, in_b) = (first(a), first(b));
+    [blossom(in_a, a, a), blossom(in_a, a, b), blossom(in_a, b, b), blossom(in_b, b, b)]
+}

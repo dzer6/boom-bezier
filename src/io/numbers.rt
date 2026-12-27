@@ -1,0 +1,307 @@
+//! Numbers as text and back: fixed decimals (shortest round-trip digits, rounded half up), the shortest text of a
+//! double or float, and the numbers of options and files.
+//! Rust's {:.N} rounds the exact binary value half-even, so 0.15 -> "0.1" where `fixed` gives "0.2".
+
+/// A finite x > 0 as decimal digits: x = d0.d1d2... * 10^exp.
+#[derive(Clone, Debug, PartialEq, Drop)]
+struct Decimal {
+    digits: Vec<u8>,
+    exp: i32,
+}
+
+impl Decimal {
+    /// From Rust's `{:e}` text of a finite x > 0 ("1.2345e-3", "5e0").
+    fn parse(s: &str) -> Decimal {
+        let (mantissa, exp) = s.split_once('e').unwrap();
+        Decimal { digits: mantissa.bytes().filter(|b| b.is_ascii_digit()).collect(), exp: exp.parse().unwrap() }
+    }
+
+    /// Shortest round-trip digits of a finite x > 0.
+    fn shortest(x: f64) -> Decimal {
+        Decimal::parse(&format!("{:e}", x))
+    }
+
+    /// The digits printed: the shortest that round-trip, but at least two. When one digit would do, the two-digit
+    /// decimal nearest to x is printed if that one round-trips too (the least double is 4.9E-324, not 5.0E-324).
+    /// `two` is x's `{:.1e}` text, `round_trips` checks it.
+    fn at_least_two(self, two: &str, round_trips: bool) -> Decimal {
+        if self.digits.len() > 1 || !round_trips {
+            return self;
+        }
+        let mut d = Decimal::parse(two);
+        while d.digits.len() > 1 && d.digits.last() == Some(&b'0') {
+            d.digits.pop();
+        }
+        d
+    }
+
+    /// The integer digits: d0..d_exp, '0'-padded past the end (exp >= 0).
+    fn int_digits(&self) -> Vec<u8> {
+        (0..=self.exp as usize).map(|k| digit_at(&self.digits, k)).collect()
+    }
+
+    /// `%.<prec>f` text, rounded half up on the shortest digits.
+    fn fixed(&self, prec: usize) -> String {
+        // integer digits and fraction digits aligned to the decimal point
+        let (int_part, frac): (Vec<u8>, Vec<u8>) = if self.exp >= 0 {
+            (self.int_digits(), self.digits.iter().skip(self.exp as usize + 1).copied().collect())
+        } else {
+            let zeros = std::iter::repeat(b'0').take((-self.exp - 1) as usize);
+            (vec![b'0'], zeros.chain(self.digits.iter().copied()).collect())
+        };
+        let round_up = frac.len() > prec && frac[prec] >= b'5';
+        let mut all = int_part;
+        let mut n_int = all.len();
+        all.extend((0..prec).map(|k| digit_at(&frac, k)));
+        if round_up && increment(&mut all) {
+            n_int += 1;
+        }
+        let mut out = text(&all);
+        if n_int < out.len() {
+            out.insert(n_int, '.');
+        }
+        out
+    }
+
+    /// Plain layout for 1e-3 <= |x| < 1e7, else d.dddEn.
+    fn layout(&self, neg: bool) -> String {
+        let sign = if neg { "-" } else { "" };
+        let ds = text(&self.digits);
+        let tail = |from: usize| if ds.len() > from { &ds[from..] } else { "0" };
+        let e = self.exp;
+        if !(-3..7).contains(&e) {
+            return format!("{}{}.{}E{}", sign, &ds[..1], tail(1), e);
+        }
+        if e < 0 {
+            return format!("{}0.{}{}", sign, "0".repeat((-e - 1) as usize), ds);
+        }
+        format!("{}{}.{}", sign, text(&self.int_digits()), tail(e as usize + 1))
+    }
+}
+
+/// The digit `k` of `d`, or '0' past its end.
+fn digit_at(d: &[u8], k: usize) -> u8 {
+    d.get(k).copied().unwrap_or(b'0')
+}
+
+fn text(d: &[u8]) -> String {
+    d.iter().map(|&b| b as char).collect()
+}
+
+/// Adds one to a digit string (most significant first); returns true if it grew by a carry digit.
+fn increment(d: &mut Vec<u8>) -> bool {
+    for x in d.iter_mut().rev() {
+        if *x == b'9' {
+            *x = b'0';
+        } else {
+            *x += 1;
+            return false;
+        }
+    }
+    d.insert(0, b'1');
+    true
+}
+
+/// NaN and the infinities, which print the same at every precision; zeros are the caller's.
+fn special(x: f64) -> Option<String> {
+    if x.is_nan() {
+        return Some(String::from("NaN"));
+    }
+    if x.is_infinite() {
+        return Some(String::from(if x > 0.0 { "Infinity" } else { "-Infinity" }));
+    }
+    None
+}
+
+/// x with `prec` decimals, rounded half up.
+pub fn fixed(x: f64, prec: usize) -> String {
+    if let Some(s) = special(x) {
+        return s;
+    }
+    let neg = x < 0.0 || (x == 0.0 && x.is_sign_negative());
+    let a = x.abs();
+    let body = if a == 0.0 {
+        if prec > 0 { format!("0.{}", "0".repeat(prec)) } else { String::from("0") }
+    } else {
+        Decimal::shortest(a).fixed(prec)
+    };
+    if neg { format!("-{}", body) } else { body }
+}
+
+/// The shortest text that reads back as x.
+pub fn double_str(x: f64) -> String {
+    number_text(x, |a| {
+        let two = format!("{:.1e}", a);
+        Decimal::shortest(a).at_least_two(&two, two.parse() == Ok(a))
+    })
+}
+
+/// The same for an f32.
+pub fn float_str(x: f32) -> String {
+    number_text(x as f64, |a| {
+        let a = a as f32;
+        let two = format!("{:.1e}", a);
+        Decimal::parse(&format!("{:e}", a)).at_least_two(&two, two.parse() == Ok(a))
+    })
+}
+
+/// The text of both types; `digits` are the digits to print for a finite value above 0.
+fn number_text(x: f64, digits: fn(f64) -> Decimal) -> String {
+    if let Some(s) = special(x) {
+        return s;
+    }
+    if x == 0.0 {
+        return String::from(if x.is_sign_negative() { "-0.0" } else { "0.0" });
+    }
+    digits(x.abs()).layout(x < 0.0)
+}
+
+/// Nanoseconds as `%.3f` milliseconds.
+pub fn millis(ns: u128) -> String {
+    fixed((ns as f64) / 1e6, 3)
+}
+
+// ---------------------------------------------------------------- parsing
+
+/// The zero of every Unicode decimal-digit block in the BMP (as Python's unicodedata has them). Each block holds
+/// the ten digits zero..nine.
+const DIGIT_ZEROS: [u32; 37] = [
+    0x0030, 0x0660, 0x06F0, 0x07C0, 0x0966, 0x09E6, 0x0A66, 0x0AE6, 0x0B66, 0x0BE6, 0x0C66, 0x0CE6, 0x0D66, 0x0DE6,
+    0x0E50, 0x0ED0, 0x0F20, 0x1040, 0x1090, 0x17E0, 0x1810, 0x1946, 0x19D0, 0x1A80, 0x1A90, 0x1B50, 0x1BB0, 0x1C40,
+    0x1C50, 0xA620, 0xA8D0, 0xA900, 0xA9D0, 0xA9F0, 0xAA50, 0xABF0, 0xFF10,
+];
+
+/// Whether c is a decimal digit of any script (in the BMP).
+pub fn is_decimal_digit(c: char) -> bool {
+    digit_value(c).is_some()
+}
+
+/// The value of that digit; digits outside the BMP do not count.
+fn digit_value(c: char) -> Option<i64> {
+    let x = c as u32;
+    DIGIT_ZEROS.iter().find(|&&z| x >= z && x < z + 10).map(|&z| (x - z) as i64)
+}
+
+/// The text after an optional sign, and whether that is a minus.
+pub fn split_sign(s: &str) -> (bool, &str) {
+    match s.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, s.strip_prefix('+').unwrap_or(s)),
+    }
+}
+
+/// One or more of 0..9.
+pub fn is_digits(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// The digits before the point, and after it when there is one, of an unsigned decimal
+/// `digits [. digits] [(e|E) [sign] digits]`; either may be empty, which every caller has its own rule about. None for
+/// any other text.
+pub fn decimal_digits(s: &str) -> Option<(&str, Option<&str>)> {
+    let (mantissa, exponent) = s.split_once(['e', 'E']).map_or((s, None), |(m, e)| (m, Some(e)));
+    let (whole, fraction) = mantissa.split_once('.').map_or((mantissa, None), |(w, f)| (w, Some(f)));
+    let digits_or_none = |s: &str| s.is_empty() || is_digits(s);
+    let well_formed = digits_or_none(whole) && fraction.map_or(true, digits_or_none)
+        && exponent.map_or(true, |e| is_digits(split_sign(e).1));
+    well_formed.then_some((whole, fraction))
+}
+
+/// `digits [. digits]`, at least one digit, and an optional exponent: the unsigned decimals of options and RIB.
+pub fn is_decimal(s: &str) -> bool {
+    decimal_digits(s).is_some_and(|(whole, fraction)| !whole.is_empty() || fraction.is_some_and(|f| !f.is_empty()))
+}
+
+/// An int32: optional sign, then decimal digits of any Unicode script.
+pub fn parse_int(s: &str) -> Option<i64> {
+    let (neg, digits) = split_sign(s);
+    if digits.is_empty() {
+        return None;
+    }
+    let mut x: i64 = 0;
+    for c in digits.chars() {
+        x = x * 10 + digit_value(c)?;
+        if x > 2147483648 {
+            return None;
+        }
+    }
+    let x = if neg { -x } else { x };
+    if x > i32::MAX as i64 || x < i32::MIN as i64 { None } else { Some(x) }
+}
+
+/// s without the chars <= ' ' at its ends.
+fn trim_blanks(s: &str) -> &str {
+    s.trim_matches(|c: char| c <= ' ')
+}
+
+/// A double: decimal syntax, NaN, Infinity, hexadecimal floats (0x1.8p3), f/F/d/D suffix.
+pub fn parse_double(s: &str) -> Option<f64> {
+    let (neg, rest) = split_sign(trim_blanks(s));
+    let magnitude = parse_magnitude(rest)?;
+    Some(if neg && !magnitude.is_nan() { -magnitude } else { magnitude })
+}
+
+fn parse_magnitude(rest: &str) -> Option<f64> {
+    match rest {
+        "NaN" => return Some(f64::NAN),
+        "Infinity" => return Some(f64::INFINITY),
+        _ => {}
+    }
+    let body = rest.strip_suffix(|c: char| matches!(c, 'f' | 'F' | 'd' | 'D')).unwrap_or(rest);
+    if let Some(hex) = body.strip_prefix("0x").or(body.strip_prefix("0X")) {
+        return parse_hex_float(hex);
+    }
+    if is_decimal(body) { body.parse().ok() } else { None }
+}
+
+/// A hexadecimal float after "0x": HexDigits [. HexDigits] (p|P) [sign] Digits, at least one hex digit.
+fn parse_hex_float(s: &str) -> Option<f64> {
+    let (mantissa, exponent) = s.split_once(['p', 'P'])?;
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let nibbles = whole.chars().chain(fraction.chars()).map(|c| c.to_digit(16)).collect::<Option<Vec<u32>>>()?;
+    let (negative, digits) = split_sign(exponent);
+    if nibbles.is_empty() || !is_digits(digits) {
+        return None;
+    }
+    let size = digits.bytes().fold(0i64, |x, c| (x * 10 + (c - b'0') as i64).min(1 << 40));
+    let exponent = if negative { -size } else { size };
+    Some(hex_to_double(&nibbles, exponent - 4 * fraction.len() as i64))
+}
+
+/// The hex digits as one integer, times 2^exponent, rounded to nearest-even (subnormals and overflow to infinity
+/// included).
+fn hex_to_double(nibbles: &[u32], exponent: i64) -> f64 {
+    // value = m * 2^e2 (+ sticky): the first 30 significant nibbles in m, the rest only as a sticky bit
+    let first = nibbles.iter().position(|&n| n != 0);
+    let Some(first) = first else { return 0.0 };
+    let mut m: u128 = 0;
+    let mut sticky = false;
+    let mut e2 = exponent;
+    for (i, &n) in nibbles[first..].iter().enumerate() {
+        if i < 30 {
+            m = (m << 4) | n as u128;
+        } else {
+            sticky |= n != 0;
+            e2 += 4;
+        }
+    }
+    let nbits = 128 - m.leading_zeros() as i64;
+    let top = nbits - 1 + e2;
+    if top > 1023 {
+        return f64::INFINITY;
+    }
+    let lsb = (top - 52).max(-1074);
+    let shift = lsb - e2;
+    let q: u128 = if shift <= 0 {
+        m << (-shift) as u32
+    } else if shift >= 128 {
+        0
+    } else {
+        let q = m >> shift as u32;
+        let rem = m & ((1u128 << shift as u32) - 1);
+        let half = 1u128 << (shift - 1) as u32;
+        if rem > half || (rem == half && (sticky || q & 1 == 1)) { q + 1 } else { q }
+    };
+    let pow2 = if lsb >= -1022 { f64::from_bits(((lsb + 1023) as u64) << 52) } else { f64::from_bits(1u64 << (lsb + 1074) as u32) };
+    q as f64 * pow2
+}

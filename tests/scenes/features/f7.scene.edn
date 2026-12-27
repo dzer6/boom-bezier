@@ -1,0 +1,7 @@
+{:camera {:from [0 1.5 7] :at [0 0 0] :vfov 40}
+ :sky {:horizon [1 1 1] :zenith [0.5 0.7 1.0] :intensity 1.2}
+ :materials {:m {:lambertian [0.7 0.3 0.2]} :g {:metal [0.8 0.8 0.9] :fuzz 0.1}}
+ :patches-only true
+ :objects [
+{:shape :sweep :profile [[1 0] [1 0.5523] [0.5523 1] [0 1] [-0.5523 1] [-1 0.5523] [-1 0] [-1 -0.5523] [-0.5523 -1] [0 -1] [0.5523 -1] [1 -0.5523]] :path [[0 0 0] [0 0 1] [0 0 2] [0 0 3] [0.5 0 4] [1 0.5 5] [1 1 6]] :scales [1 1 1 1 0.8 0.6 0.5] :at [-1 0 -3] :rotate [0 -30 0] :scale 0.7 :material :m}
+]}

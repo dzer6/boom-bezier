@@ -1,0 +1,86 @@
+;; "Tea at dusk": a hammered copper teapot, a glass one and a cup of tea on a wooden table, oranges, plums and a globe, lamps
+;; far behind. Fruit (tools/gen/fruit.py) and the varnished globe (tools/gen/globe.py) are a coloured body inside a clear
+;; skin of the same shape; the skin of the fruit is a little rough (:fuzz), and wax lies on the plums (:dust). Meant for 16:9.
+{:camera {:from [0.5 3.7 8.4] :at [0.1 0.62 -0.1] :vfov 26 :aperture 0.14 :focus 8.7}
+ :sky {:stops [[0.0 [0.10 0.07 0.06]] [0.5 [0.34 0.20 0.16]] [0.62 [0.13 0.12 0.20]] [1.0 [0.10 0.13 0.26]]]}
+ :models {:teapot {:bpt "../models/teapotrim.bpt" :transform :teapot}
+          :teacup {:bpt "../models/teacup.bpt" :transform :teacup}
+          :teaspoon {:bpt "../models/teaspoon.bpt" :transform :teapot}
+          :orange {:bpt "../models/fruit/orange.bpt"}
+          :calyx {:bpt "../models/fruit/calyx.bpt"}
+          :plum {:bpt "../models/fruit/plum.bpt"}
+          :stem {:bpt "../models/fruit/stem.bpt"}}
+ :textures {:wood {:image "../models/textures/wood.jpg" :size 5}
+            :map {:image "../models/textures/globe.jpg"}
+            :peel {:image "../models/textures/orange.jpg"}
+            :plum {:image "../models/textures/plum.jpg"}
+            :wax {:image "../models/textures/plum-wax.jpg"}}
+ :bumps {:hammered {:noise 4 :strength 0.05}
+         :sugar {:noise 60 :strength 0.3}}
+ :materials {:table {:lambertian [1 1 1] :texture :wood}
+             :wall {:lambertian [0.05 0.09 0.11]}
+             :copper {:metal [0.95 0.55 0.35] :fuzz 0.05 :bump :hammered}
+             :glass {:dielectric 1.5}
+             :silver {:metal [0.93 0.92 0.9] :fuzz 0.02}
+             :porcelain {:lambertian [0.88 0.87 0.83]}
+             :celadon {:lambertian [0.32 0.55 0.47]}
+             :tea {:lambertian [0.42 0.13 0.03]}
+             :skin {:dielectric 1.35}
+             :peel {:lambertian [1 1 1] :texture :peel}
+             :calyx {:lambertian [0.22 0.3 0.09]}
+             :plum-skin {:dielectric 1.4 :fuzz 0.08 :dust :wax}
+             :orange-skin {:dielectric 1.4 :fuzz 0.07}
+             :plum {:lambertian [1 1 1] :texture :plum}
+             :stem {:lambertian [0.26 0.16 0.07]}
+             :sugar {:lambertian [0.93 0.93 0.93] :bump :sugar}
+             :map {:lambertian [1 1 1] :texture :map}
+             :brass {:metal [0.9 0.68 0.34] :fuzz 0.08}
+             :ink {:lambertian [0.05 0.04 0.03]}
+             :mahogany {:lambertian [0.3 0.11 0.05]}
+             :window {:emissive [1 0.82 0.6] :intensity 5}
+             :lamp {:emissive [1 0.62 0.25] :intensity 2.5}
+             :blue-lamp {:emissive [0.35 0.6 1] :intensity 1.6}}
+ :objects [{:shape :rounded-box :size [15 0.5 9] :radius 0.1 :at [0 -0.25 -0.6] :material :table}
+           {:sphere {:center [0 0 -1014] :radius 1000} :material :wall}
+           {:shape :box :size [0.1 4.5 5] :at [-7 4.4 3.2] :rotate [0 0 -25] :material :window}
+           ;; on the table
+           {:model :teapot :at [-1.25 0.74 0] :rotate [0 -20 0] :scale 1.4 :material :copper}
+           {:model :teapot :at [1.15 0.688 -2.1] :rotate [0 -12 0] :scale 1.3 :material :glass}
+           {:model :teacup :at [1.5 0.28 1.1] :rotate [0 -40 0] :scale 1 :material :porcelain}
+           {:shape :cylinder :r 0.33 :h 0.02 :capped true :at [1.5 0.5 1.1] :material :tea}
+           {:model :teacup :at [3.5 0.252 -3] :rotate [0 150 0] :scale 0.9 :material :celadon}
+           {:model :teaspoon :at [0.35 0.13 2.35] :rotate [0 -165 0] :scale 0.65 :material :silver}
+           ;; oranges and plums: the skin, the body, and what is left of the branch
+           {:model :orange :at [3 0.4429 -0.85] :rotate [24 20 -16] :scale 0.47 :material :orange-skin}
+           {:model :orange :at [3 0.4429 -0.85] :rotate [24 20 -16] :scale 0.4629 :material :peel}
+           {:model :calyx :at [3.154 0.7798 -0.6975] :rotate [24 20 -16] :scale 0.04887 :material :calyx}
+           {:model :orange :at [3.32 0.4297 0.12] :rotate [62 50 10] :scale 0.44 :material :orange-skin}
+           {:model :orange :at [3.32 0.4297 0.12] :rotate [62 50 10] :scale 0.4334 :material :peel}
+           {:model :calyx :at [3.538 0.6477 0.333] :rotate [62 50 10] :scale 0.04575 :material :calyx}
+           {:model :plum :at [2.86 0.3297 1.02] :rotate [26 -112 0] :scale 0.36 :material :plum-skin}
+           {:model :plum :at [2.86 0.3297 1.02] :rotate [26 -112 0] :scale 0.3546 :material :plum}
+           {:model :stem :at [2.717 0.6256 0.9773] :rotate [26 -112 0] :scale 0.09982 :material :stem}
+           {:model :plum :at [2.2 0.2439 -0.75] :rotate [62 -25 48] :scale 0.34 :material :plum-skin}
+           {:model :plum :at [2.2 0.2439 -0.75] :rotate [62 -25 48] :scale 0.3349 :material :plum}
+           {:model :stem :at [2.023 0.2618 -0.4929] :rotate [62 -25 48] :scale 0.09428 :material :stem}
+           ;; the globe, its axis tilted by 23.5 degrees
+           {:patches "../models/globe/ball.bpt" :at [-3.2 1.134 -1.9] :rotate [0 12 -23.5] :scale 0.707 :material :skin}
+           {:patches "../models/globe/ball.bpt" :at [-3.2 1.134 -1.9] :rotate [0 12 -23.5] :scale 0.7 :material :map}
+           {:patches "../models/globe/brass.bpt" :at [-3.2 1.134 -1.9] :rotate [0 0 -23.5] :scale 0.7 :material :brass}
+           {:patches "../models/globe/ink.bpt" :at [-3.2 1.134 -1.9] :rotate [0 0 -23.5] :scale 0.7 :material :ink}
+           {:patches "../models/globe/collar.bpt" :at [-3.2 1.134 -1.9] :scale 0.7 :material :brass}
+           {:patches "../models/globe/wood.bpt" :at [-3.2 1.134 -1.9] :scale 0.7 :material :mahogany}
+           {:shape :rounded-box :size [0.24 0.24 0.24] :radius 0.03 :at [-1.55 0.12 1.95] :rotate [0 20 0] :material :sugar}
+           {:shape :rounded-box :size [0.24 0.24 0.24] :radius 0.03 :at [-1.87 0.12 2.05] :rotate [0 -15 0] :material :sugar}
+           {:shape :rounded-box :size [0.24 0.24 0.24] :radius 0.03 :at [-1.7 0.36 2.0] :rotate [0 40 0] :material :sugar}
+           ;; the lamps behind, out of focus
+           {:sphere {:center [-6.6 1.3 -11] :radius 0.12} :material :lamp}
+           {:sphere {:center [-5.2 0.7 -11] :radius 0.12} :material :lamp}
+           {:sphere {:center [-3.8 0.4 -11] :radius 0.12} :material :blue-lamp}
+           {:sphere {:center [-2.3 0.3 -11] :radius 0.12} :material :lamp}
+           {:sphere {:center [-0.8 0.5 -11] :radius 0.12} :material :lamp}
+           {:sphere {:center [0.7 0.9 -11] :radius 0.12} :material :blue-lamp}
+           {:sphere {:center [2.1 0.6 -11] :radius 0.12} :material :lamp}
+           {:sphere {:center [3.6 0.3 -11] :radius 0.12} :material :lamp}
+           {:sphere {:center [5.1 0.4 -11] :radius 0.12} :material :lamp}
+           {:sphere {:center [6.5 0.8 -11] :radius 0.12} :material :blue-lamp}]}

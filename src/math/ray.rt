@@ -1,0 +1,55 @@
+//! `Ray`, and `Nearest`, the best answer so far while objects are asked for their hit. Everything a ray can hit
+//! answers the same question, `hit(ray, t_min, t_max)`: the nearest crossing in that range, or None.
+
+use crate::math::vec3::V3;
+
+/// The points origin + t dir, with the reciprocals of dir that the box tests multiply by.
+#[derive(Clone, Copy)]
+pub struct Ray {
+    pub origin: V3,
+    pub dir: V3,
+    pub inv_dir: V3,
+}
+
+impl Ray {
+    pub fn new(origin: V3, dir: V3) -> Ray {
+        Ray { origin, dir, inv_dir: dir.map(|d| 1.0 / d) }
+    }
+
+    /// The point at t.
+    pub fn at(&self, t: f64) -> V3 {
+        self.origin + self.dir * t
+    }
+
+    /// The t of the ray's point nearest to p.
+    pub fn nearest_t(&self, p: V3) -> f64 {
+        (p - self.origin).dot(self.dir) / self.dir.dot(self.dir)
+    }
+}
+
+/// Something a ray crosses at t.
+pub trait Crossing {
+    fn t(&self) -> f64;
+}
+
+/// The nearest crossing found so far; nothing beyond `reach` can replace it.
+pub struct Nearest<T> {
+    pub found: Option<T>,
+    pub reach: f64,
+}
+
+impl<T: Crossing> Nearest<T> {
+    pub fn within(t_max: f64) -> Nearest<T> {
+        Nearest { found: None, reach: t_max }
+    }
+
+    /// Keeps the candidate when it is in reach (of two at the same t, the later).
+    pub fn offer(&mut self, candidate: Option<T>) {
+        if let Some(c) = candidate {
+            if !(self.reach < c.t()) {
+                self.reach = c.t();
+                self.found = Some(c);
+            }
+        }
+    }
+}

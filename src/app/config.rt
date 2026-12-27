@@ -1,0 +1,277 @@
+//! Command-line options: those that choose a scene, its content, the image and the output. The engine has no options:
+//! it is the one combination chosen in docs/engine-choices.md.
+
+use crate::io::error::{Result, Usage};
+use crate::io::numbers::{parse_double, parse_int};
+use crate::math::libm::INT_MAX;
+use crate::math::vec3::{v3, V3};
+use crate::scene::file;
+use crate::scene::overrides::{Targeted, TARGETS};
+use crate::shading::bump::Bump;
+use crate::shading::image::load_image;
+use crate::shading::sky::Sky;
+use crate::shading::spec::{parse_bump, parse_emissive, parse_texture};
+use crate::shading::texture::Texture;
+use std::collections::HashMap;
+use std::sync::Arc;
+
+const VALUE_OPTIONS: [&str; 18] = [
+    "render-mode", "scene", "scene-file", "output", "width", "height", "levels", "samples", "max-bounces", "seed",
+    "threads", "benchmark", "texture", "bump", "sky", "emissive", "aov", "aov-only",
+];
+/// The most threads a render may use.
+const MAX_THREADS: i64 = 1024;
+
+/// The switches (options without a value).
+const FLAG_OPTIONS: [&str; 2] = ["help", "ray-stats"];
+
+/// `--render-mode`: the surface pass (one ray per pixel, shaded by normal) or the path tracer.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum RenderMode { Surface, PathTrace }
+
+/// Their words on the command line and in the OK lines.
+const MODES: [(&str, RenderMode); 2] = [("surface", RenderMode::Surface), ("pathtrace", RenderMode::PathTrace)];
+
+impl RenderMode {
+    pub fn name(self) -> &'static str {
+        MODES.iter().find(|mode| mode.1 == self).map_or("", |mode| mode.0)
+    }
+}
+
+/// `--aov`: the files to write the depth and the normals to.
+#[derive(Default)]
+pub struct AovFiles {
+    pub depth: Option<String>,
+    pub normal: Option<String>,
+}
+
+impl AovFiles {
+    pub fn any(&self) -> bool {
+        self.depth.is_some() || self.normal.is_some()
+    }
+}
+
+/// What the command line asks for: the usage text, or a render with a complete Config.
+pub enum Command {
+    Help,
+    Render(Config),
+}
+
+pub struct Config {
+    pub mode: RenderMode,
+    /// the scene file
+    pub scene: String,
+    pub textures: Vec<Targeted<Arc<Texture>>>,
+    pub bumps: Vec<Targeted<Arc<Bump>>>,
+    pub emissives: Vec<Targeted<V3>>,
+    /// horizon, zenith and intensity from `--sky` (None = the scene's own)
+    pub sky: Option<Sky>,
+    pub output: String,
+    pub width: usize,
+    pub height: usize,
+    pub levels: usize,
+    pub samples: usize,
+    pub max_bounces: u32,
+    pub seed: i32,
+    pub threads: usize,
+    pub benchmark: usize,
+    pub aov: AovFiles,
+    pub aov_only: bool,
+    pub ray_stats: bool,
+}
+
+/// The value options seen on the command line (`--name value`, last one wins), with typed getters.
+struct Opts(HashMap<String, String>);
+
+impl Config {
+    pub fn pixels(&self) -> usize {
+        self.width * self.height
+    }
+}
+
+impl Opts {
+    fn get(&self, name: &str) -> Option<&String> {
+        self.0.get(name)
+    }
+
+    fn has(&self, name: &str) -> bool {
+        self.get(name).is_some()
+    }
+
+    /// The value, or `default` when the option is absent.
+    fn str_or(&self, name: &str, default: &str) -> String {
+        self.get(name).map_or(String::from(default), |x| x.clone())
+    }
+
+    /// The entry of `table` for the value, which must be one of its words; `default` when it is absent.
+    fn choice<T: Copy>(&self, name: &str, default: T, table: &[(&str, T)]) -> Result<T> {
+        let Some(word) = self.get(name) else { return Ok(default) };
+        table.iter().find(|entry| entry.0 == word.as_str()).map(|entry| entry.1).ok_or_else(|| {
+            let words: Vec<&str> = table.iter().map(|entry| entry.0).collect();
+            Usage(format!("--{} must be one of {}, got '{}'", name, words.join("|"), word))
+        })
+    }
+
+    /// A `false|true` option.
+    fn flag(&self, name: &str) -> Result<bool> {
+        self.choice(name, false, &[("false", false), ("true", true)])
+    }
+
+    /// An int32 in [min, max].
+    fn int(&self, name: &str, default: i64, (min, max): (i64, i64)) -> Result<i64> {
+        let Some(s) = self.get(name) else { return Ok(default) };
+        let x = parse_int(s).ok_or_else(|| Usage(format!("--{} expects an integer, got '{}'", name, s)))?;
+        if x < min || x > max {
+            return Err(Usage(format!("--{} must be in [{},{}], got {}", name, min, max, x)));
+        }
+        Ok(x)
+    }
+}
+
+fn sky_number(s: &str, form: &str) -> Result<f64> {
+    let x = parse_double(s).ok_or_else(|| Usage(String::from(form)))?;
+    if !x.is_finite() || x < 0.0 {
+        return Err(Usage(format!("--sky values must be finite and >= 0, got '{}'", s)));
+    }
+    Ok(x)
+}
+
+/// HR,HG,HB:ZR,ZG,ZB[:INTENSITY].
+fn parse_sky(spec: &str) -> Result<Sky> {
+    let form = format!("--sky expects HR,HG,HB:ZR,ZG,ZB[:INTENSITY], got '{}'", spec);
+    let parts: Vec<&str> = spec.split(':').collect();
+    let (horizon, zenith, intensity) = match parts.as_slice() {
+        &[horizon, zenith] => (horizon, zenith, None),
+        &[horizon, zenith, intensity] => (horizon, zenith, Some(intensity)),
+        _ => return Err(Usage(form)),
+    };
+    let (horizon, zenith): (Vec<&str>, Vec<&str>) = (horizon.split(',').collect(), zenith.split(',').collect());
+    let (&[hr, hg, hb], &[zr, zg, zb]) = (horizon.as_slice(), zenith.as_slice()) else { return Err(Usage(form)) };
+    // the colours are checked channel by channel, horizon then zenith
+    let channel = |h: &str, z: &str| Ok((sky_number(h, &form)?, sky_number(z, &form)?));
+    let ((hr, zr), (hg, zg), (hb, zb)) = (channel(hr, zr)?, channel(hg, zg)?, channel(hb, zb)?);
+    let intensity = intensity.map_or(Ok(1.0), |s| sky_number(s, &form))?;
+    Ok(Sky { horizon: v3(hr, hg, hb), zenith: v3(zr, zg, zb), intensity, ..Sky::daylight() })
+}
+
+/// Each TARGET=SPEC of a repeated `flag`, its SPEC read by `parse` (a bad one is a usage error).
+fn targeted<T>(flag: &str, args: &[String], parse: impl Fn(&str) -> Result<T>) -> Result<Vec<Targeted<T>>> {
+    args.iter().map(|arg| {
+        let Some((word, spec)) = arg.split_once('=').filter(|(word, _)| !word.is_empty()) else {
+            return Err(Usage(format!("{} expects TARGET=SPEC, got '{}'", flag, arg)));
+        };
+        let Some(&(_, target)) = TARGETS.iter().find(|t| t.0 == word) else {
+            let words = TARGETS.map(|t| t.0).join("|");
+            return Err(Usage(format!("{}: unknown target '{}', must be one of {}", flag, word, words)));
+        };
+        let value = parse(spec).map_err(|e| Usage(format!("{} {}: {}", flag, arg, e)))?;
+        Ok(Targeted { target, target_word: word.to_string(), spec: spec.to_string(), value })
+    }).collect()
+}
+
+/// `--aov`: depth:PATH.f32 and/or normal:PATH.f32.
+fn parse_aov(list: &str) -> Result<AovFiles> {
+    let mut files = AovFiles::default();
+    for item in list.split(',') {
+        let file = match item.split_once(':') {
+            Some(("depth", path)) => Some((&mut files.depth, path)),
+            Some(("normal", path)) => Some((&mut files.normal, path)),
+            _ => None,
+        };
+        match file {
+            Some((file, path)) if file.is_none() && path.ends_with(".f32") && path.len() > 4 => *file = Some(path.to_string()),
+            _ => return Err(Usage(format!("--aov expects depth:PATH.f32 and/or normal:PATH.f32 (comma-separated), got '{}'", list))),
+        }
+    }
+    Ok(files)
+}
+
+/// The command line cut into options, before any value is read.
+struct Args {
+    options: Opts,
+    textures: Vec<String>,
+    bumps: Vec<String>,
+    emissives: Vec<String>,
+    flags: Vec<String>,
+}
+
+fn split_args(args: &[String]) -> Result<Args> {
+    let mut out = Args { options: Opts(HashMap::new()), textures: Vec::new(), bumps: Vec::new(), emissives: Vec::new(), flags: Vec::new() };
+    let mut rest = args.iter().peekable();
+    while let Some(arg) = rest.next() {
+        let Some(name) = arg.strip_prefix("--") else { return Err(Usage(format!("unexpected argument '{}'", arg))) };
+        if FLAG_OPTIONS.contains(&name) {
+            out.flags.push(name.to_string());
+            continue;
+        }
+        if !VALUE_OPTIONS.contains(&name) {
+            return Err(Usage(format!("unknown option --{}", name)));
+        }
+        let Some(value) = rest.next_if(|next| !next.starts_with("--")) else {
+            return Err(Usage(format!("missing value for --{}", name)));
+        };
+        let value = value.clone();
+        match name {
+            "texture" => out.textures.push(value),
+            "bump" => out.bumps.push(value),
+            "emissive" => out.emissives.push(value),
+            _ => { out.options.0.insert(name.to_string(), value); }
+        }
+    }
+    Ok(out)
+}
+
+/// Parses the arguments (without the program name). Err = a usage error (exit 2).
+pub fn parse(args: &[String], default_threads: i64) -> Result<Command> {
+    let Args { options, textures, bumps, emissives, flags } = split_args(args)?;
+    let given = |flag: &str| flags.iter().any(|f| f == flag);
+    if given("help") {
+        return Ok(Command::Help);
+    }
+    let mode = options.choice("render-mode", RenderMode::Surface, &MODES)?;
+    if options.has("scene-file") && options.has("scene") {
+        return Err(Usage(String::from("give either --scene or --scene-file, not both")));
+    }
+    // --scene NAME is short for the scene file of that name; ch12 when neither is given
+    let named = || format!("scenes/{}.scene.edn", options.str_or("scene", "ch12"));
+    let scene = options.get("scene-file").cloned().unwrap_or_else(named);
+    // the scene file's :render block gives defaults (CLI > :render > built-in), read before anything else is resolved
+    let defaults = file::read_render(&scene)?;
+    let aov = options.get("aov").map_or(Ok(AovFiles::default()), |list| parse_aov(list))?;
+    let aov_only = options.flag("aov-only")?;
+    if aov_only && !aov.any() {
+        return Err(Usage(String::from("--aov-only needs --aov depth:PATH.f32 and/or normal:PATH.f32")));
+    }
+    let ray_stats = given("ray-stats");
+    let config = Config {
+        mode,
+        scene,
+        output: options.str_or("output", "render.png"),
+        // range-checked as i64, then narrowed: every range fits the target type
+        width: options.int("width", defaults.width.unwrap_or(480), file::SIZE_RANGE)? as usize,
+        height: options.int("height", defaults.height.unwrap_or(320), file::SIZE_RANGE)? as usize,
+        levels: options.int("levels", defaults.levels.unwrap_or(7), file::LEVELS_RANGE)? as usize,
+        samples: options.int("samples", defaults.samples.unwrap_or(16), file::SAMPLES_RANGE)? as usize,
+        max_bounces: options.int("max-bounces", defaults.max_bounces.unwrap_or(50), file::MAX_BOUNCES_RANGE)? as u32,
+        seed: options.int("seed", defaults.seed.unwrap_or(42), file::SEED_RANGE)? as i32,
+        threads: options.int("threads", default_threads, (1, MAX_THREADS))? as usize,
+        benchmark: options.int("benchmark", 0, (0, INT_MAX))? as usize,
+        textures: targeted("--texture", &textures, |spec| Ok(Arc::new(parse_texture(spec, load_image)?)))?,
+        bumps: targeted("--bump", &bumps, |spec| Ok(Arc::new(parse_bump(spec, load_image)?)))?,
+        sky: options.get("sky").map(|spec| parse_sky(spec)).transpose()?,
+        emissives: targeted("--emissive", &emissives, parse_emissive)?,
+        aov,
+        aov_only,
+        ray_stats,
+    };
+    if ray_stats && config.benchmark > 0 {
+        return Err(Usage(String::from("--ray-stats does not combine with --benchmark")));
+    }
+    if ray_stats && config.aov.any() {
+        return Err(Usage(String::from("--ray-stats does not combine with --aov")));
+    }
+    if aov_only && config.benchmark > 0 {
+        return Err(Usage(String::from("--aov-only does not combine with --benchmark")));
+    }
+    Ok(Command::Render(config))
+}

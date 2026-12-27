@@ -1,0 +1,216 @@
+//! The Bézier surfaces of a Wavefront .obj file. Errors exit with 1.
+
+use crate::bezier::patch::Patch;
+use crate::io::error::{Error, Failure, Result};
+use crate::io::numbers::{double_str, parse_double, parse_int};
+use crate::io::text::{lines_of, strip, words};
+use crate::math::vec3::V3;
+use crate::shapes::groups::Groups;
+
+/// The parse state.
+struct ObjParser {
+    line: usize,
+    verts: Vec<[f64; 4]>,
+    /// keyed by (group name, material), first-insertion order
+    groups: Groups<(String, String)>,
+    group: Option<String>,
+    object: Option<String>,
+    material: String,
+    cstype: Option<String>,
+    deg_u: i64,
+    deg_v: i64,
+    parm_u: Vec<f64>,
+    parm_v: Vec<f64>,
+    surface: Option<Surface>,
+}
+
+/// A bicubic surf statement that waits for its parm lines.
+struct Surface {
+    line: usize,
+    /// its group and material
+    key: (String, String),
+    size: usize,
+    /// its control vertices, or what is wrong with them
+    grid: Result<Vec<V3>>,
+}
+
+impl ObjParser {
+    fn err(&self, m: &str) -> Error {
+        self.err_at(self.line, m)
+    }
+
+    fn err_at(&self, line: usize, m: &str) -> Error {
+        Failure(format!("line {}: {}", line, m))
+    }
+
+    fn number(&self, t: &str) -> Result<f64> {
+        parse_double(t).ok_or_else(|| self.err(&format!("invalid number '{}'", t)))
+    }
+
+    fn integer(&self, t: &str) -> Result<i64> {
+        parse_int(t).ok_or_else(|| self.err(&format!("invalid integer '{}'", t)))
+    }
+
+    fn group_name(&self) -> String {
+        self.group.clone().or(self.object.clone()).unwrap_or("default".to_string())
+    }
+
+    fn spans(&self, line: usize, parm: &[f64], dir: &str) -> Result<usize> {
+        if parm.is_empty() {
+            return Ok(1);
+        }
+        if parm.len() < 2 {
+            return Err(self.err_at(line, &format!("parm {} needs at least two values", dir)));
+        }
+        Ok(parm.len() - 1)
+    }
+
+    fn reference(&self, token: &str) -> Result<usize> {
+        let head = token.split('/').next().unwrap();
+        let r = self.integer(head)?;
+        // 1-based, or negative = relative to the end
+        let idx = match r {
+            0 => return Err(self.err("vertex reference 0 is invalid")),
+            r if r > 0 => r - 1,
+            r => self.verts.len() as i64 + r,
+        };
+        if idx < 0 || idx >= self.verts.len() as i64 {
+            return Err(self.err(&format!("vertex reference {} out of range ({} defined)", token, self.verts.len())));
+        }
+        Ok(idx as usize)
+    }
+
+    /// One statement, without its comment.
+    fn statement(&mut self, text: &str) -> Result<()> {
+        let text = strip(text);
+        let t = words(text);
+        let Some(&keyword) = t.first() else { return Ok(()) };
+        // the names of g, o and usemtl can hold blanks
+        let name = strip(&text[keyword.len()..]);
+        let name_or_default = if name.is_empty() { "default" } else { name };
+        match keyword {
+            "v" => {
+                if t.len() != 4 && t.len() != 5 {
+                    return Err(self.err(&format!("v needs x y z [w], got {} values", t.len() - 1)));
+                }
+                let mut v = [0.0, 0.0, 0.0, 1.0];
+                for (x, tok) in v.iter_mut().zip(&t[1..]) {
+                    *x = self.number(tok)?;
+                }
+                self.verts.push(v);
+            }
+            "g" => self.group = Some(name_or_default.to_string()),
+            "o" => self.object = Some(name_or_default.to_string()),
+            "usemtl" => self.material = name.to_string(),
+            "cstype" => {
+                // `cstype [rat] TYPE`
+                let ty = if t.len() > 1 && t[1] == "rat" { t.get(2) } else { t.get(1) };
+                self.cstype = Some(ty.ok_or_else(|| self.err("cstype needs a type"))?.to_string());
+            }
+            "deg" => {
+                if t.len() < 2 || t.len() > 3 {
+                    return Err(self.err("deg needs degu [degv]"));
+                }
+                self.deg_u = self.integer(t[1])?;
+                self.deg_v = if t.len() == 3 { self.integer(t[2])? } else { 0 };
+            }
+            "parm" => {
+                if t.len() < 3 || !(t[1] == "u" || t[1] == "v") {
+                    return Err(self.err("parm needs 'u' or 'v' followed by values"));
+                }
+                for tok in &t[2..] {
+                    let x = self.number(tok)?;
+                    let target = if t[1] == "u" { &mut self.parm_u } else { &mut self.parm_v };
+                    if target.last().is_some_and(|&last| x <= last) {
+                        return Err(self.err(&format!("parm {} values must increase", t[1])));
+                    }
+                    target.push(x);
+                }
+            }
+            "surf" => self.surf(&t)?,
+            "end" => {
+                self.finish_surface()?;
+                self.parm_u.clear();
+                self.parm_v.clear();
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// A surf line. Its parm lines may stand before it or, up to `end`, after it.
+    fn surf(&mut self, t: &[&str]) -> Result<()> {
+        self.finish_surface()?;
+        let ty = self.cstype.as_ref().ok_or_else(|| self.err("surf before cstype"))?;
+        if t.len() < 5 {
+            return Err(self.err("surf needs s0 s1 t0 t1 and control vertices"));
+        }
+        for tok in &t[1..5] {
+            self.number(tok)?;
+        }
+        // only bicubic bezier surfaces become patches; other surfaces are skipped
+        if ty != "bezier" || self.deg_u != 3 || self.deg_v != 3 {
+            return Ok(());
+        }
+        let grid = t[5..].iter().map(|tok| self.vertex(tok)).collect();
+        self.surface = Some(Surface { line: self.line, key: (self.group_name(), self.material.clone()), size: t.len() - 5, grid });
+        Ok(())
+    }
+
+    /// The control vertex a surf line refers to.
+    fn vertex(&self, token: &str) -> Result<V3> {
+        let v = self.verts[self.reference(token)?];
+        if v[3] != 1.0 {
+            return Err(self.err(&format!("weight w={} unsupported, only w=1", double_str(v[3]))));
+        }
+        Ok(V3::from_slice(&v))
+    }
+
+    /// The patches of the last surf, if it still waits: all its parm lines are read.
+    fn finish_surface(&mut self) -> Result<()> {
+        let Some(Surface { line, key, size, grid }) = self.surface.take() else { return Ok(()) };
+        let spans_u = self.spans(line, &self.parm_u, "u")?;
+        let spans_v = self.spans(line, &self.parm_v, "v")?;
+        let nu = 3 * spans_u + 1;
+        let nv = 3 * spans_v + 1;
+        if size != nu * nv {
+            let tail = if self.parm_u.is_empty() && self.parm_v.is_empty() { " (add parm u/v for a multi-span surface)" } else { "" };
+            return Err(self.err_at(line, &format!("surf has {} control vertices, expected {} for {}x{} spans{}", size, nu * nv, spans_u, spans_v, tail)));
+        }
+        let grid = grid?;
+        // one patch per span, span rows (v) outer; control point (i, j) = grid column 3su+i, row 3sv+j
+        let patches = self.groups.group(key);
+        for sv in 0..spans_v {
+            for su in 0..spans_u {
+                patches.push(Patch::from_fn(|i, j| grid[(3 * sv + j) * nu + 3 * su + i]));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Patches of every group, concatenated in group order.
+pub fn read_obj(text: &str) -> Result<Vec<Patch>> {
+    let mut p = ObjParser {
+        line: 0, verts: Vec::new(), groups: Groups::new(), group: None, object: None,
+        material: String::new(), cstype: None, deg_u: 0, deg_v: 0, parm_u: Vec::new(), parm_v: Vec::new(), surface: None,
+    };
+    // a statement goes on in the next line after a backslash; its errors name its first line
+    let mut begun = String::new();
+    for (k, line) in lines_of(text).iter().enumerate() {
+        if begun.is_empty() {
+            p.line = k + 1;
+        }
+        let part = strip(line.split('#').next().unwrap());
+        if let Some(part) = part.strip_suffix('\\') {
+            begun += part;
+            begun.push(' ');
+            continue;
+        }
+        p.statement(&(begun + part))?;
+        begun = String::new();
+    }
+    p.statement(&begun)?;
+    p.finish_surface()?;
+    Ok(p.groups.into_patches())
+}

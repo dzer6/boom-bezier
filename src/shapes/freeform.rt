@@ -1,0 +1,385 @@
+//! Rounded boxes, Coons patches, lofts, sweeps and the bend/twist/taper deformers (docs/scene-files.md). The order of
+//! the operations is part of the result: another order rounds differently. Errors exit with 1.
+
+use crate::bezier::patch::Patch;
+use crate::io::error::{fail, Result};
+use crate::math::aabb::Aabb;
+use crate::math::libm;
+use crate::math::vec3::{v3, Axis, V3};
+use crate::shapes::lathe::Profile;
+use crate::shapes::solids::{cube_vertices, SIGNS};
+
+const KAPPA: f64 = 0.5522847498307936;
+/// Points this close, coordinate by coordinate, are the same corner or seam point.
+const WELD_TOL: f64 = 1e-9;
+
+/// The linear blend (1 - t, t) at the Bézier abscissae t = 0, 1/3, 2/3, 1.
+const BLENDS: [(f64, f64); 4] = [(1.0, 0.0), (2.0 / 3.0, 1.0 / 3.0), (1.0 / 3.0, 2.0 / 3.0), (0.0, 1.0)];
+
+/// A cubic Bézier curve.
+pub type Curve = [V3; 4];
+
+// ------------------------------------------------------------------ checks
+
+fn require_finite(v: f64, what: &str) -> Result<()> {
+    if v.is_finite() { Ok(()) } else { fail(format!("{} must be finite", what)) }
+}
+
+fn check_points(points: impl IntoIterator<Item = V3>, what: &str) -> Result<()> {
+    points.into_iter().flat_map(V3::to_array).try_for_each(|x| require_finite(x, what))
+}
+
+fn check_patches(patches: &[Patch]) -> Result<()> {
+    patches.iter().try_for_each(|patch| check_points(patch.points(), "control point"))
+}
+
+fn near(a: V3, b: V3) -> bool {
+    !(a - b).to_array().iter().any(|d| d.abs() > WELD_TOL)
+}
+
+fn require_same(a: V3, b: V3, what: &str) -> Result<()> {
+    if near(a, b) { Ok(()) } else { fail(format!("corner mismatch: {}", what)) }
+}
+
+// ------------------------------------------------------------------ chains of curves
+
+/// How a chain of cubic segments of `count` points is cut up: neighbours share their end point, and a closed chain's
+/// last segment ends at its first point.
+struct Chain {
+    count: usize,
+    segments: usize,
+}
+
+impl Chain {
+    fn of(count: usize, what: &str) -> Result<Chain> {
+        let closed = count >= 3 && count % 3 == 0;
+        let open = count >= 4 && count % 3 == 1;
+        if !closed && !open {
+            return fail(format!("{} chain needs 3S points (closed) or 3S+1 points (open), got {}", what, count));
+        }
+        Ok(Chain { count, segments: count / 3 })
+    }
+
+    /// The index of point j (0 to 3) of a segment.
+    fn index(&self, segment: usize, j: usize) -> usize {
+        (3 * segment + j) % self.count
+    }
+}
+
+// ------------------------------------------------------------------ constructions
+
+/// The Coons patch between four boundary curves: c0 and c1 run along v at u = 0 and 1, d0 and d1 along u at v = 0
+/// and 1.
+pub fn coons(c0: &Curve, c1: &Curve, d0: &Curve, d1: &Curve) -> Result<Patch> {
+    for (curve, name) in [(c0, "c0"), (c1, "c1"), (d0, "d0"), (d1, "d1")] {
+        check_points(*curve, name)?;
+    }
+    require_same(c0[0], d0[0], "c0[0] and d0[0]")?;
+    require_same(c0[3], d1[0], "c0[3] and d1[0]")?;
+    require_same(c1[0], d0[3], "c1[0] and d0[3]")?;
+    require_same(c1[3], d1[3], "c1[3] and d1[3]")?;
+    Ok(Patch::from_fn(|i, j| match (i, j) {
+        (0, _) => c0[j],
+        (3, _) => c1[j],
+        (_, 0) => d0[i],
+        (_, 3) => d1[i],
+        _ => {
+            let ((not_u, u), (not_v, v)) = (BLENDS[i], BLENDS[j]);
+            let corners = not_u * not_v * c0[0] + not_u * v * c0[3] + u * not_v * c1[0] + u * v * c1[3];
+            not_u * c0[j] + u * c1[j] + not_v * d0[i] + v * d1[i] - corners
+        }
+    }))
+}
+
+/// A smooth skin (Catmull-Rom) over sections, each a chain of the same number of points.
+pub fn loft(sections: &[Vec<V3>]) -> Result<Vec<Patch>> {
+    if sections.len() < 2 {
+        return fail("loft needs at least two sections");
+    }
+    let chain = Chain::of(sections[0].len(), "section")?;
+    for section in sections {
+        if section.len() != chain.count {
+            return fail(format!("all sections need {} control points", chain.count));
+        }
+        check_points(section.iter().copied(), "section")?;
+    }
+    let last = sections.len() - 1;
+    let mut patches = Vec::new();
+    for s in 0..last {
+        let (before, from, to, after) = (&sections[s.saturating_sub(1)], &sections[s], &sections[s + 1], &sections[last.min(s + 2)]);
+        for segment in 0..chain.segments {
+            patches.push(Patch::from_fn(|i, j| {
+                let q = chain.index(segment, j);
+                match i {
+                    0 => from[q],
+                    1 => from[q] + (to[q] - before[q]) / 6.0,
+                    2 => to[q] - (after[q] - from[q]) / 6.0,
+                    _ => to[q],
+                }
+            }));
+        }
+    }
+    Ok(patches)
+}
+
+/// The direction of the part of x perpendicular to the unit vector t.
+fn perpendicular(x: V3, t: V3) -> V3 {
+    (x + (-x.dot(t)) * t).direction()
+}
+
+/// x mirrored in the plane through the origin with normal n (of any length; x itself when n is zero).
+fn mirrored(x: V3, n: V3) -> V3 {
+    let square = n.dot(n);
+    if square == 0.0 { x } else { x + (-2.0 * n.dot(x) / square) * n }
+}
+
+/// The plane a sweep's profile is drawn in at one path point.
+struct Frame {
+    x: V3,
+    y: V3,
+}
+
+/// Rotation-minimising frames along the path, by double reflection.
+fn frames(path: &[V3]) -> Result<Vec<Frame>> {
+    let last = path.len() - 1;
+    let mut tangents = Vec::new();
+    for m in 0..=last {
+        let tangent = (path[last.min(m + 1)] - path[m.saturating_sub(1)]).direction();
+        if tangent.dot(tangent) == 0.0 {
+            return fail(format!("coincident path points at {}", m));
+        }
+        tangents.push(tangent);
+    }
+    // start from the axis furthest from the path
+    let mut x = perpendicular(tangents[0].map(f64::abs).least_axis().direction(), tangents[0]);
+    let mut frames = vec![Frame { x, y: x.cross(tangents[0]) }];
+    for m in 0..last {
+        let (tangent, next) = (tangents[m], tangents[m + 1]);
+        // reflect in the plane between the two points, then in the one between the two tangents
+        let step = path[m + 1] - path[m];
+        if step.dot(step) == 0.0 {
+            return fail(format!("coincident path points at {}", m));
+        }
+        let turn = next - mirrored(tangent, step);
+        x = perpendicular(mirrored(mirrored(x, step), turn), next);
+        frames.push(Frame { x, y: x.cross(next) });
+    }
+    Ok(frames)
+}
+
+/// The profile [x, y] moved along the path (an open chain); `scales` has one factor per path point.
+pub fn sweep(profile: &Profile, path: &[V3], scales: Option<&[f64]>) -> Result<Vec<Patch>> {
+    if path.len() < 4 || path.len() % 3 != 1 {
+        return fail("sweep path must be an open cubic chain (3S+1 points, S >= 1)");
+    }
+    check_points(path.iter().copied(), "path")?;
+    let chain = Chain::of(profile.len(), "profile")?;
+    profile.iter().flatten().try_for_each(|&x| require_finite(x, "profile"))?;
+    if scales.is_some_and(|s| s.len() != path.len()) {
+        return fail("scales needs one value per path point");
+    }
+    let frames = frames(path)?;
+    let scales = scales.map_or(vec![1.0; path.len()], |s| s.to_vec());
+    if scales.iter().any(|s| !(*s > 0.0 && s.is_finite())) {
+        return fail("scales must be positive and finite");
+    }
+    let mut patches = Vec::new();
+    for start in (0..path.len() - 1).step_by(3) {
+        for segment in 0..chain.segments {
+            patches.push(Patch::from_fn(|i, j| {
+                let m = start + i;
+                let [x, y] = profile[chain.index(segment, j)];
+                path[m] + scales[m] * (x * frames[m].x + y * frames[m].y)
+            }));
+        }
+    }
+    Ok(patches)
+}
+
+// ------------------------------------------------------------------ rounded box
+
+/// {lo, hi} and the two points between, a third of the way each.
+fn grid(half: f64) -> [f64; 4] {
+    let (lo, hi) = (-half, half);
+    [lo, lo + (hi - lo) / 3.0, lo + 2.0 * (hi - lo) / 3.0, hi]
+}
+
+/// The quarter circle about c from direction a to direction b.
+fn arc(c: V3, a: V3, b: V3, r: f64) -> Curve {
+    let towards = |a: V3, b: V3| c + r * a + KAPPA * r * b;
+    [c + r * a, towards(a, b), towards(b, a), c + r * b]
+}
+
+/// The six flat faces of the box, each as large as `inner` allows.
+fn faces(half: V3, inner: V3) -> Vec<Patch> {
+    let mut patches = Vec::new();
+    for axis in Axis::ALL {
+        let (height, _, _) = axis.coordinates(half);
+        let (_, a, b) = axis.coordinates(inner);
+        for side in SIGNS {
+            patches.push(Patch::from_fn(|i, j| axis.point(side * height, grid(a)[i], grid(b)[j])));
+        }
+    }
+    patches
+}
+
+/// A quarter cylinder along the edge parallel to `axis`, on the sides p and q of the two axes after it.
+fn edge(axis: Axis, p: f64, q: f64, inner: V3, radius: f64) -> Patch {
+    let (length, a, b) = axis.coordinates(inner);
+    let arcs = grid(length).map(|x| arc(axis.point(x, p * a, q * b), axis.point(0.0, p, 0.0), axis.point(0.0, 0.0, q), radius));
+    Patch::from_fn(|i, j| arcs[j][i])
+}
+
+/// The corner octant on the sides `side`: a Coons patch degenerate at the tip of its last curve.
+fn corner(side: V3, inner: V3, radius: f64) -> Result<Patch> {
+    let c = side * inner;
+    let (x, y, z) = (v3(side.x, 0.0, 0.0), v3(0.0, side.y, 0.0), v3(0.0, 0.0, side.z));
+    let x_to_y = arc(c, x, y, radius);
+    coons(&arc(c, z, x, radius), &[x_to_y[3]; 4], &arc(c, z, y, radius), &x_to_y)
+}
+
+/// The control points on the border of a patch.
+fn border() -> impl Iterator<Item = (usize, usize)> {
+    (0..16).map(|k| (k / 4, k % 4)).filter(|&(i, j)| i == 0 || i == 3 || j == 0 || j == 3)
+}
+
+/// Makes seams exact: a border point near one of an earlier patch becomes that point.
+fn weld(patches: &mut [Patch]) {
+    for a in 0..patches.len() {
+        for b in a + 1..patches.len() {
+            for (i, j) in border() {
+                let p = patches[a].rows[i][j];
+                for (k, l) in border() {
+                    let q = &mut patches[b].rows[k][l];
+                    if near(p, *q) {
+                        *q = p;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The four cubic Bernstein weights at t.
+fn bernstein(t: f64) -> [f64; 4] {
+    let s = 1.0 - t;
+    [s * s * s, 3.0 * t * s * s, 3.0 * t * t * s, t * t * t]
+}
+
+/// Their derivatives; another factoring rounds differently.
+fn bernstein_slope(t: f64) -> [f64; 4] {
+    [-3.0 * (1.0 - t) * (1.0 - t), 3.0 * (1.0 - t * (4.0 - 3.0 * t)), t * (6.0 - 9.0 * t), 3.0 * t * t]
+}
+
+/// The patches with their normals pointing away from the mean of all control points.
+fn orient_outward(patches: &[Patch]) -> Result<Vec<Patch>> {
+    check_patches(patches)?;
+    if patches.is_empty() {
+        return fail("no patches");
+    }
+    let sum = patches.iter().flat_map(|patch| patch.points()).fold(V3::ZERO, |sum, p| sum + p);
+    let centre = sum / ((16 * patches.len()) as f64);
+    let (weights, slopes) = (bernstein(0.5), bernstein_slope(0.5));
+    Ok(patches.iter().map(|patch| {
+        let (su, sv) = (patch.weighted(&slopes, &weights), patch.weighted(&weights, &slopes));
+        let inward = su.cross(sv).direction().dot(centre - patch.weighted(&weights, &weights)) > 0.0;
+        if inward { Patch::from_fn(|i, j| patch.rows[i][3 - j]) } else { *patch }
+    }).collect())
+}
+
+pub fn rounded_box(size: V3, radius: f64) -> Result<Vec<Patch>> {
+    if !size.to_array().iter().all(|s| *s > 0.0 && s.is_finite()) {
+        return fail("sizes must be positive and finite");
+    }
+    if !(radius >= 0.0 && radius.is_finite()) {
+        return fail("radius must be finite and >= 0");
+    }
+    let half = size / 2.0;
+    if radius == 0.0 {
+        return orient_outward(&faces(half, half));
+    }
+    if !half.to_array().iter().all(|h| radius < *h) {
+        return fail("radius must be smaller than half the smallest size");
+    }
+    let inner = half - V3::splat(radius);
+    let mut patches = faces(half, inner);
+    for axis in Axis::ALL {
+        for p in SIGNS {
+            for q in SIGNS {
+                patches.push(edge(axis, p, q, inner, radius));
+            }
+        }
+    }
+    for side in cube_vertices() {
+        patches.push(corner(side, inner, radius)?);
+    }
+    weld(&mut patches);
+    orient_outward(&patches)
+}
+
+// ------------------------------------------------------------------ deformers
+
+/// The deformers and their parameter; each works along an axis of the patches' box.
+#[derive(Clone, Copy)]
+pub enum Deform {
+    Bend { angle: f64 },
+    Twist { radians: f64 },
+    Taper { factor: f64 },
+}
+
+impl Deform {
+    /// Whether the deformer changes anything, or why it is not allowed.
+    fn check(self) -> Result<bool> {
+        let (amount, name) = match self {
+            Deform::Bend { angle } => (angle, "angle"),
+            Deform::Twist { radians } => (radians, "radians"),
+            Deform::Taper { factor } => (factor, "factor"),
+        };
+        require_finite(amount, name)?;
+        if matches!(self, Deform::Taper { .. }) && amount.abs() >= 2.0 {
+            return fail("|factor| must be below 2");
+        }
+        // a bend by less would lose the shape in the rounding of its far centre
+        let least = if matches!(self, Deform::Bend { .. }) { 1e-8 } else { 0.0 };
+        Ok(amount.abs() > least)
+    }
+
+    /// Point p of a body with centre c and this length along the axis, deformed.
+    fn apply(self, p: V3, axis: Axis, c: V3, length: f64) -> V3 {
+        let ((x, y, z), (cx, cy, cz)) = (axis.coordinates(p), axis.coordinates(c));
+        match self {
+            Deform::Bend { angle } => {
+                let radius = length / angle;
+                let (turn, r) = ((x - cx) / radius, radius - (y - cy));
+                let (sin, cos) = libm::sin_cos(turn);
+                axis.point(cx + r * sin, cy + radius - r * cos, z)
+            }
+            Deform::Twist { radians } => {
+                let turn = radians * (x - cx) / length;
+                let (sin, cos) = libm::sin_cos(turn);
+                axis.point(x, cy + cos * (y - cy) - sin * (z - cz), cz + sin * (y - cy) + cos * (z - cz))
+            }
+            Deform::Taper { factor } => {
+                let scale = 1.0 + factor * (x - cx) / length;
+                axis.point(x, cy + (y - cy) * scale, cz + (z - cz) * scale)
+            }
+        }
+    }
+}
+
+pub fn deform(patches: &[Patch], axis: Axis, by: Deform) -> Result<Vec<Patch>> {
+    let changes = by.check()?;
+    check_patches(patches)?;
+    if !changes {
+        return Ok(patches.to_vec());
+    }
+    if patches.is_empty() {
+        return fail("no patches");
+    }
+    let bounds = Aabb::of(patches.iter().flat_map(|patch| patch.points()));
+    let (length, _, _) = axis.coordinates(bounds.extent());
+    if !(length > 0.0) {
+        return fail(format!("patches have no extent along axis {}", axis.index()));
+    }
+    Ok(patches.iter().map(|patch| patch.map(|p| by.apply(p, axis, bounds.centre(), length))).collect())
+}

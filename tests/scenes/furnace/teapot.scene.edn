@@ -1,0 +1,11 @@
+;; Furnace with non-convex solids: the closed teapot (models/teapotrim-closed.bpt) and a teacup, grey lambertian
+;; (albedo 0.5) under a uniform white sky, no floor. The bodies see themselves (spout, handle, cup inside), so a
+;; correct pixel is not always 188: this scene is judged by the ground-truth checker on its secondary rays
+;; (tests/truth, TRUTH_BOUNCE) and by holes (interior pixels that saw the sky through a solid), not by the 188 rule.
+{:camera {:from [0.4 2.2 4.2] :at [0.4 0.5 0] :vfov 45}
+ :sky {:stops [[0.0 [1 1 1]] [1.0 [1 1 1]]]}
+ :models {:teapot {:bpt "../../../models/teapotrim-closed.bpt" :transform :teapot}
+          :cup {:bpt "../../../models/teacup.bpt" :transform :teacup}}
+ :materials {:g {:lambertian [0.5 0.5 0.5]}}
+ :objects [{:model :teapot :at [-0.9 0.4 0] :rotate [10 35 0] :scale 1.6 :material :g}
+           {:model :cup :at [2.0 0.4 0.6] :rotate [25 0 -10] :scale 1.1 :material :g}]}

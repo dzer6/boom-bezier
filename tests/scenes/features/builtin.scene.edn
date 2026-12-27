@@ -1,0 +1,5 @@
+;; The three curved patches of the former --scene builtin (Demo.builtInPatches: a bump, a saddle and a wave,
+;; side by side in world space), seen from where its orthographic camera stood. A small :patches regression scene.
+{:camera {:from [0 0 4] :at [0 0 0] :vfov 53.13}
+ :materials {:m0 {:lambertian [0.21176470588235294 0.7019607843137254 0.8352941176470589]} :m1 {:lambertian [0.9490196078431372 0.6862745098039216 0.3607843137254902]} :m2 {:lambertian [0.7019607843137254 0.5058823529411764 0.9607843137254902]}}
+ :objects [{:patches "builtin/p0.bpt" :material :m0} {:patches "builtin/p1.bpt" :material :m1} {:patches "builtin/p2.bpt" :material :m2}]}

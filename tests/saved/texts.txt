@@ -1,0 +1,1987 @@
+$ --scene ch12 --render-mode pathtrace --width 200 --height 100 --samples 8 --seed 42
+scene: ch12 built in X ms (levels=7)
+scene-bvh: items=51937 nodes=26187 depth=12 build=X ms
+threads: 8
+output: PICTURE (200x100)
+render: X ms
+OK render-mode=pathtrace scene=ch12 size=200x100 output=PICTURE
+exit 0
+
+$ --scene-file scenes/ch12.scene.edn --render-mode pathtrace --width 200 --height 100 --samples 8 --seed 2
+scene: ch12 built in X ms (levels=7)
+scene-bvh: items=51937 nodes=26187 depth=12 build=X ms
+threads: 8
+output: PICTURE (200x100)
+render: X ms
+OK render-mode=pathtrace scene=ch12 size=200x100 output=PICTURE
+exit 0
+
+$ --scene-file scenes/ch12.scene.edn --render-mode pathtrace --width 200 --height 100 --samples 8 --seed 3
+scene: ch12 built in X ms (levels=7)
+scene-bvh: items=51937 nodes=26187 depth=12 build=X ms
+threads: 8
+output: PICTURE (200x100)
+render: X ms
+OK render-mode=pathtrace scene=ch12 size=200x100 output=PICTURE
+exit 0
+
+$ --scene ch12 --render-mode pathtrace --width 200 --height 100 --samples 8 --seed 42 --texture teapots=marble:4 --bump teapots=noise:6:0.5 --texture floor=image-world:models/textures/wood.jpg:2.5 --bump floor=image-world:models/textures/wood.jpg:0.25:2.5 --emissive spheres=3,3,3 --sky 1.0,0.45,0.15:0.35,0.05,0.02:1.5
+scene: ch12 built in X ms (levels=7)
+texture teapots: marble:4 -> 2 objects
+texture floor: image-world:models/textures/wood.jpg:2.5 -> 1 objects
+bump teapots: noise:6:0.5 -> 2 objects
+bump floor: image-world:models/textures/wood.jpg:0.25:2.5 -> 1 objects
+emissive spheres: 3,3,3 -> 64 objects
+scene-bvh: items=51937 nodes=26187 depth=12 build=X ms
+threads: 8
+output: PICTURE (200x100)
+render: X ms
+OK render-mode=pathtrace scene=ch12 size=200x100 output=PICTURE
+exit 0
+
+$ --scene-file scenes/ch12.scene.edn --render-mode pathtrace --width 200 --height 100 --samples 8 --seed 5 --texture spheres=image:models/textures/earth.jpg
+scene: ch12 built in X ms (levels=7)
+texture spheres: image:models/textures/earth.jpg -> 58 objects
+scene-bvh: items=51937 nodes=26187 depth=12 build=X ms
+threads: 8
+output: PICTURE (200x100)
+render: X ms
+OK render-mode=pathtrace scene=ch12 size=200x100 output=PICTURE
+exit 0
+
+$ --scene-file scenes/catalogue.scene.edn --render-mode pathtrace --width 120 --height 60 --samples 4 --seed 2
+scene: catalogue built in X ms (levels=7)
+scene-bvh: items=5803 nodes=2841 depth=10 build=X ms
+threads: 8
+output: PICTURE (120x60)
+render: X ms
+OK render-mode=pathtrace scene=catalogue size=120x60 output=PICTURE
+exit 0
+
+$ --scene-file scenes/showcase.scene.edn --width 160 --height 90 --samples 4 --seed 5
+scene: showcase built in X ms (levels=7)
+scene-bvh: items=1537 nodes=736 depth=8 build=X ms
+threads: 8
+output: PICTURE (160x90)
+hits: 11208 of 14400
+render: X ms
+OK render-mode=surface scene=showcase size=160x90 hits=11208 output=PICTURE
+exit 0
+
+$ --scene-file scenes/bpt.scene.edn --width 120 --height 90 --seed 8
+scene: bpt built in X ms (levels=7)
+scene-bvh: items=512 nodes=251 depth=6 build=X ms
+threads: 8
+output: PICTURE (120x90)
+hits: 820 of 10800
+render: X ms
+OK render-mode=surface scene=bpt size=120x90 hits=820 output=PICTURE
+exit 0
+
+$ --scene-file scenes/gallery.scene.edn --render-mode surface --width 160 --height 90
+scene: gallery built in X ms (levels=7)
+scene-bvh: items=4259 nodes=2037 depth=9 build=X ms
+threads: 8
+output: PICTURE (160x90)
+hits: 14400 of 14400
+render: X ms
+OK render-mode=surface scene=gallery size=160x90 hits=14400 output=PICTURE
+exit 0
+
+$ --scene-file tests/scenes/features/builtin.scene.edn --width 120 --height 90
+scene: builtin built in X ms (levels=7)
+scene-bvh: items=33 nodes=13 depth=3 build=X ms
+threads: 8
+output: PICTURE (120x90)
+hits: 1830 of 10800
+render: X ms
+OK render-mode=surface scene=builtin size=120x90 hits=1830 output=PICTURE
+exit 0
+
+$ --scene-file scenes/ch12.scene.edn --width ٣٢ --height ١٦ --seed ٧
+scene: ch12 built in X ms (levels=7)
+scene-bvh: items=51937 nodes=26187 depth=12 build=X ms
+threads: 8
+output: PICTURE (32x16)
+hits: 392 of 512
+render: X ms
+OK render-mode=surface scene=ch12 size=32x16 hits=392 output=PICTURE
+exit 0
+
+$ --scene-file scenes/ch12.scene.edn --render-mode pathtrace --width 32 --height 16 --samples 2 --sky 0x1p-1,0x.8p0,1:0x1p-2,0,0x1.8p-1
+scene: ch12 built in X ms (levels=7)
+scene-bvh: items=51937 nodes=26187 depth=12 build=X ms
+threads: 8
+output: PICTURE (32x16)
+render: X ms
+OK render-mode=pathtrace scene=ch12 size=32x16 output=PICTURE
+exit 0
+
+$ --scene-file scenes/ch12.scene.edn --render-mode pathtrace --width 48 --height 24 --samples 2 --texture spheres=image:tests/scenes/fixtures/jpeg/wood-trunc.jpg
+scene: ch12 built in X ms (levels=7)
+texture spheres: image:tests/scenes/fixtures/jpeg/wood-trunc.jpg -> 58 objects
+scene-bvh: items=51937 nodes=26187 depth=12 build=X ms
+threads: 8
+output: PICTURE (48x24)
+render: X ms
+OK render-mode=pathtrace scene=ch12 size=48x24 output=PICTURE
+exit 0
+
+$ --scene-file scenes/ch12.scene.edn --render-mode pathtrace --width 48 --height 24 --samples 2 --texture spheres=image:tests/scenes/fixtures/jpeg/earth-rst-trunc.jpg
+scene: ch12 built in X ms (levels=7)
+texture spheres: image:tests/scenes/fixtures/jpeg/earth-rst-trunc.jpg -> 58 objects
+scene-bvh: items=51937 nodes=26187 depth=12 build=X ms
+threads: 8
+output: PICTURE (48x24)
+render: X ms
+OK render-mode=pathtrace scene=ch12 size=48x24 output=PICTURE
+exit 0
+
+$ --scene-file scenes/ch12.scene.edn --width 160 --height 80 --seed 7
+scene: ch12 built in X ms (levels=7)
+scene-bvh: items=51937 nodes=26187 depth=12 build=X ms
+threads: 8
+output: PICTURE (160x80)
+hits: 9934 of 12800
+render: X ms
+OK render-mode=surface scene=ch12 size=160x80 hits=9934 output=PICTURE
+exit 0
+
+$ --scene ch12 --width 64 --height 32 --aov depth:OUT/d.f32,normal:OUT/n.f32
+scene: ch12 built in X ms (levels=7)
+scene-bvh: items=51937 nodes=26187 depth=12 build=X ms
+aov: depth OUT/d.f32 hits=1592 of 2048 (0.7773) traced in X ms json=OUT/d.json
+aov: normal OUT/n.f32 hits=1592 of 2048 (0.7773) traced in X ms json=OUT/n.json
+threads: 8
+output: PICTURE (64x32)
+hits: 1592 of 2048
+render: X ms
+OK render-mode=surface scene=ch12 size=64x32 hits=1592 output=PICTURE
+{
+  "file": "d.f32",
+  "dtype": "float32-little-endian",
+  "width": 64,
+  "height": 32,
+  "order": "row-major, y*width+x, row 0 = top of the image (same as the PNG)",
+  "min": 5.21595,
+  "max": 60.14838,
+  "meaning": "true z-depth along -w from the bezier tracer primary hit (distance from the eye projected on the view axis, scene units)",
+  "nan": "no primary hit (sky)",
+  "ids_file": "d-ids.i32",
+  "ids_dtype": "int32-little-endian",
+  "ids_meaning": "hit object index in the scene object list, -1 = none",
+  "tracer": "nearest hit of one ray per pixel centre, no lens jitter",
+  "scene": "ch12",
+  "seed": 42,
+  "hits": 1592,
+  "pixels": 2048,
+  "hit_fraction": 0.77734375,
+  "compute_ms": X
+}
+{
+  "file": "n.f32",
+  "dtype": "float32-little-endian",
+  "channels": 3,
+  "width": 64,
+  "height": 32,
+  "order": "row-major, y*width+x, 3 floats per pixel (x, y, z), row 0 = top of the image (same as the PNG)",
+  "frame": "OpenCV camera space: x right, y down, z forward (into the scene), unit length",
+  "meaning": "geometric shading normal at the bezier tracer primary hit, before bump mapping (the normal the renderer shades with)",
+  "facing": "flipped to face the camera: z < 0 for camera-facing surfaces",
+  "nan": "no primary hit (sky)",
+  "tracer": "nearest hit of one ray per pixel centre, no lens jitter",
+  "scene": "ch12",
+  "seed": 42,
+  "hits": 1592,
+  "pixels": 2048,
+  "compute_ms": X
+}
+d.f32 sha256 8c2437a013fead349ae4f6a8312a35569c10696c71db4ce9e7d6574781503029
+n.f32 sha256 18530929d239346e4be745c07f41d96276d54faf38ae7e920bba2cab94a544be
+exit 0
+
+$ --scene catalogue --render-mode pathtrace --samples 2 --width 32 --height 16 --aov depth:OUT/d.f32
+scene: catalogue built in X ms (levels=7)
+scene-bvh: items=5803 nodes=2841 depth=10 build=X ms
+aov: depth OUT/d.f32 hits=387 of 512 (0.7559) traced in X ms json=OUT/d.json
+threads: 8
+output: PICTURE (32x16)
+render: X ms
+OK render-mode=pathtrace scene=catalogue size=32x16 output=PICTURE
+{
+  "file": "d.f32",
+  "dtype": "float32-little-endian",
+  "width": 32,
+  "height": 16,
+  "order": "row-major, y*width+x, row 0 = top of the image (same as the PNG)",
+  "min": 6.250699,
+  "max": 32.839005,
+  "meaning": "true z-depth along -w from the bezier tracer primary hit (distance from the eye projected on the view axis, scene units)",
+  "nan": "no primary hit (sky)",
+  "ids_file": "d-ids.i32",
+  "ids_dtype": "int32-little-endian",
+  "ids_meaning": "hit object index in the scene object list, -1 = none",
+  "tracer": "nearest hit of one ray per pixel centre, no lens jitter",
+  "scene": "catalogue",
+  "seed": 42,
+  "hits": 387,
+  "pixels": 512,
+  "hit_fraction": 0.755859375,
+  "compute_ms": X
+}
+d.f32 sha256 b6c54dc018beee827d3365c116ac653eb676605485ac6025c0b033dd5437d5ae
+exit 0
+
+$ --sky 1,1,1:0.2,0.3,0.4:2.5 --scene-file tests/scenes/features/t8.scene.edn --width 80 --height 40 --samples 2 --render-mode pathtrace
+scene: t8 built in X ms (levels=6)
+scene-bvh: items=3041 nodes=1489 depth=9 build=X ms
+threads: 8
+output: PICTURE (80x40)
+render: X ms
+OK render-mode=pathtrace scene=t8 size=80x40 output=PICTURE
+exit 0
+
+$ --max-bounces 0 --width 40 --height 20 --samples 2 --render-mode pathtrace
+scene: ch12 built in X ms (levels=7)
+scene-bvh: items=51937 nodes=26187 depth=12 build=X ms
+threads: 8
+output: PICTURE (40x20)
+render: X ms
+OK render-mode=pathtrace scene=ch12 size=40x20 output=PICTURE
+exit 0
+
+$ --levels 2 --width 40 --height 20
+scene: ch12 built in X ms (levels=2)
+scene-bvh: items=13033 nodes=6524 depth=10 build=X ms
+threads: 8
+output: PICTURE (40x20)
+hits: 613 of 800
+render: X ms
+OK render-mode=surface scene=ch12 size=40x20 hits=613 output=PICTURE
+exit 0
+
+$ --seed -2147483648 --width 40 --height 20 --samples 1 --render-mode pathtrace
+scene: ch12 built in X ms (levels=7)
+scene-bvh: items=51937 nodes=26187 depth=12 build=X ms
+threads: 8
+output: PICTURE (40x20)
+render: X ms
+OK render-mode=pathtrace scene=ch12 size=40x20 output=PICTURE
+exit 0
+
+$ --scene-file scenes/gallery.scene.edn --width 48 --height 24 --aov normal:OUT/n.f32 --aov-only true
+scene: gallery built in X ms (levels=7)
+scene-bvh: items=4259 nodes=2037 depth=9 build=X ms
+aov: normal OUT/n.f32 hits=1152 of 1152 (1.0000) traced in X ms json=OUT/n.json
+OK aov-only render-mode=surface scene=gallery size=48x24 aov= normal=OUT/n.f32
+{
+  "file": "n.f32",
+  "dtype": "float32-little-endian",
+  "channels": 3,
+  "width": 48,
+  "height": 24,
+  "order": "row-major, y*width+x, 3 floats per pixel (x, y, z), row 0 = top of the image (same as the PNG)",
+  "frame": "OpenCV camera space: x right, y down, z forward (into the scene), unit length",
+  "meaning": "geometric shading normal at the bezier tracer primary hit, before bump mapping (the normal the renderer shades with)",
+  "facing": "flipped to face the camera: z < 0 for camera-facing surfaces",
+  "nan": "no primary hit (sky)",
+  "tracer": "nearest hit of one ray per pixel centre, no lens jitter",
+  "scene": "gallery",
+  "seed": 42,
+  "hits": 1152,
+  "pixels": 1152,
+  "compute_ms": X
+}
+n.f32 sha256 72c977fac2857a65068846c8b9b0e1b8152fa8f6f164a9e5826293d404df7ce1
+exit 0
+
+$ --scene ch12 --render-mode pathtrace --width 48 --height 24 --samples 2 --seed 42 --ray-stats
+scene: ch12 built in X ms (levels=7)
+scene-bvh: items=51937 nodes=26187 depth=12 build=X ms
+ray-stats: scene=ch12 size=48x24 seed=42 (all path rays, 2 spp, bounces 50, one thread)
+scene:
+  bodies 124
+  spheres 65
+  patches 58
+  nodes 47282
+  patchesPerBodyMean 26.145
+  patchesPerBodyMax 32
+per path (2304 paths):
+  rays 2.4744
+  hits 1.5143
+  bodiesGated 3.0729
+  sphereTests 1.5777
+  internalNodeTests 30.7656
+  leavesCounted 2.9679
+  newtonCalls 1.6970
+  newtonIters 3.4766
+  converged 0.8650
+cpu: wall X ms, X ns/path (one warm-up pass before the timed pass)
+RAYSTATS scene=ch12 size=48x24 seed=42 render=pathtrace spp=2 bodies=124 spheres=65 patches=58 nodes=47282 patchesPerBodyMean=26.145 patchesPerBodyMax=32 rays=2.4744 hits=1.5143 bodiesGated=3.0729 sphereTests=1.5777 internalNodeTests=30.7656 leavesCounted=2.9679 newtonCalls=1.6970 newtonIters=3.4766 converged=0.8650 wallMs=X nsPerRay=X
+exit 0
+
+$ --scene ch12 --width 32 --height 16 --ray-stats --texture floor=marble:4 --bump teapots=noise:6:0.5 --emissive spheres=1,1,1
+scene: ch12 built in X ms (levels=7)
+texture floor: marble:4 -> 1 objects
+bump teapots: noise:6:0.5 -> 2 objects
+emissive spheres: 1,1,1 -> 64 objects
+scene-bvh: items=51937 nodes=26187 depth=12 build=X ms
+ray-stats: scene=ch12 size=32x16 seed=42 (primary rays, one thread)
+scene:
+  bodies 124
+  spheres 65
+  patches 58
+  nodes 47282
+  patchesPerBodyMean 26.145
+  patchesPerBodyMax 32
+per ray (512 rays):
+  rays 512
+  hits 0.7656
+  bodiesGated 0.6504
+  sphereTests 0.6641
+  internalNodeTests 6.5938
+  leavesCounted 0.6504
+  newtonCalls 0.3203
+  newtonIters 0.6484
+  converged 0.3164
+cpu: wall X ms, X ns/ray (one warm-up pass before the timed pass)
+RAYSTATS scene=ch12 size=32x16 seed=42 render=surface bodies=124 spheres=65 patches=58 nodes=47282 patchesPerBodyMean=26.145 patchesPerBodyMax=32 rays=512 hits=0.7656 bodiesGated=0.6504 sphereTests=0.6641 internalNodeTests=6.5938 leavesCounted=0.6504 newtonCalls=0.3203 newtonIters=0.6484 converged=0.3164 wallMs=X nsPerRay=X
+exit 0
+
+$ --scene-file tests/scenes/fixtures/edge/spheres-only.scene.edn --width 40 --height 20 --ray-stats
+scene: spheres-only built in X ms (levels=7)
+scene-bvh: items=3 nodes=1 depth=1 build=X ms
+ray-stats: scene=spheres-only size=40x20 seed=5 (primary rays, one thread)
+scene:
+  bodies 0
+  spheres 3
+  patches 0
+  nodes 0
+  patchesPerBodyMean 0.000
+  patchesPerBodyMax 0
+per ray (800 rays):
+  rays 800
+  hits 0.5700
+  bodiesGated 0.0000
+  sphereTests 0.6425
+  internalNodeTests 0.0000
+  leavesCounted 0.0000
+  newtonCalls 0.0000
+  newtonIters 0.0000
+  converged 0.0000
+cpu: wall X ms, X ns/ray (one warm-up pass before the timed pass)
+RAYSTATS scene=spheres-only size=40x20 seed=5 render=surface bodies=0 spheres=3 patches=0 nodes=0 patchesPerBodyMean=0.000 patchesPerBodyMax=0 rays=800 hits=0.5700 bodiesGated=0.0000 sphereTests=0.6425 internalNodeTests=0.0000 leavesCounted=0.0000 newtonCalls=0.0000 newtonIters=0.0000 converged=0.0000 wallMs=X nsPerRay=X
+exit 0
+
+$ --scene ch12 --width 48 --height 24 --ray-stats
+scene: ch12 built in X ms (levels=7)
+scene-bvh: items=51937 nodes=26187 depth=12 build=X ms
+ray-stats: scene=ch12 size=48x24 seed=42 (primary rays, one thread)
+scene:
+  bodies 124
+  spheres 65
+  patches 58
+  nodes 47282
+  patchesPerBodyMean 26.145
+  patchesPerBodyMax 32
+per ray (1152 rays):
+  rays 1152
+  hits 0.7648
+  bodiesGated 0.7109
+  sphereTests 0.6345
+  internalNodeTests 6.8438
+  leavesCounted 0.6128
+  newtonCalls 0.3359
+  newtonIters 0.6814
+  converged 0.3316
+cpu: wall X ms, X ns/ray (one warm-up pass before the timed pass)
+RAYSTATS scene=ch12 size=48x24 seed=42 render=surface bodies=124 spheres=65 patches=58 nodes=47282 patchesPerBodyMean=26.145 patchesPerBodyMax=32 rays=1152 hits=0.7648 bodiesGated=0.7109 sphereTests=0.6345 internalNodeTests=6.8438 leavesCounted=0.6128 newtonCalls=0.3359 newtonIters=0.6814 converged=0.3316 wallMs=X nsPerRay=X
+exit 0
+
+$ --scene-file tests/scenes/features/builtin.scene.edn --width 64 --height 32 --ray-stats
+scene: builtin built in X ms (levels=7)
+scene-bvh: items=33 nodes=13 depth=3 build=X ms
+ray-stats: scene=builtin size=64x32 seed=42 (primary rays, one thread)
+scene:
+  bodies 3
+  spheres 0
+  patches 3
+  nodes 2235
+  patchesPerBodyMean 1.000
+  patchesPerBodyMax 1
+per ray (2048 rays):
+  rays 2048
+  hits 0.1182
+  bodiesGated 0.1377
+  sphereTests 0.0000
+  internalNodeTests 1.0957
+  leavesCounted 0.1440
+  newtonCalls 0.1201
+  newtonIters 0.2490
+  converged 0.1196
+cpu: wall X ms, X ns/ray (one warm-up pass before the timed pass)
+RAYSTATS scene=builtin size=64x32 seed=42 render=surface bodies=3 spheres=0 patches=3 nodes=2235 patchesPerBodyMean=1.000 patchesPerBodyMax=1 rays=2048 hits=0.1182 bodiesGated=0.1377 sphereTests=0.0000 internalNodeTests=1.0957 leavesCounted=0.1440 newtonCalls=0.1201 newtonIters=0.2490 converged=0.1196 wallMs=X nsPerRay=X
+exit 0
+
+$ --scene-file tests/scenes/features/look1.scene.edn --width 48 --height 27 --ray-stats
+scene: look1 built in X ms (levels=7)
+scene-bvh: items=519 nodes=245 depth=7 build=X ms
+ray-stats: scene=look1 size=48x27 seed=42 (primary rays, one thread)
+scene:
+  bodies 4
+  spheres 5
+  patches 94
+  nodes 26702
+  patchesPerBodyMean 23.500
+  patchesPerBodyMax 60
+per ray (1296 rays):
+  rays 1296
+  hits 0.7778
+  bodiesGated 0.4900
+  sphereTests 0.7045
+  internalNodeTests 4.8858
+  leavesCounted 0.4977
+  newtonCalls 0.2238
+  newtonIters 0.4506
+  converged 0.2184
+cpu: wall X ms, X ns/ray (one warm-up pass before the timed pass)
+RAYSTATS scene=look1 size=48x27 seed=42 render=surface bodies=4 spheres=5 patches=94 nodes=26702 patchesPerBodyMean=23.500 patchesPerBodyMax=60 rays=1296 hits=0.7778 bodiesGated=0.4900 sphereTests=0.7045 internalNodeTests=4.8858 leavesCounted=0.4977 newtonCalls=0.2238 newtonIters=0.4506 converged=0.2184 wallMs=X nsPerRay=X
+exit 0
+
+$ --scene ch12 --width 40 --height 20
+scene: ch12 built in X ms (levels=7)
+scene-bvh: items=51937 nodes=26187 depth=12 build=X ms
+threads: 8
+output: PICTURE (40x20)
+hits: 613 of 800
+render: X ms
+OK render-mode=surface scene=ch12 size=40x20 hits=613 output=PICTURE
+exit 0
+
+$ --help
+usage: boom-bezier [options]
+  --render-mode surface|pathtrace  (default surface: one ray per pixel, shaded by the normal; it takes about
+                      200 bytes of memory per pixel, 13 GB at 8192x8192)
+  --scene NAME        the scene file scenes/NAME.scene.edn (default ch12):
+                      bpt = one model, seen from the front
+                      showcase = three teapots
+                      ch12 = showcase among random teacups and small spheres
+                      gallery = "The One Who Looks Back": a file of porcelain teapots, one copper,
+                                a glass cup and a spoon on dark slate at 2:1
+                      catalogue = textured still life showing every texture and bump kind at 2:1
+                      teatime = copper and glass teapots on a tea table at dusk, at 16:9
+                      everything = every feature of the renderer
+                      example = a small one to start from
+  --scene-file PATH   any other *.scene.edn file, instead of --scene. Format: docs/scene-files.md. Its
+                      :render block gives the defaults of --width, --height, --samples, --max-bounces,
+                      --levels and --seed; an explicit flag wins
+  --output PATH       output PNG (default render.png)
+  --width N           1..8192 (default 480)
+  --height N          1..8192 (default 320)
+  --levels N          2..8 (default 7): each patch's quadtree is split until flat, at most to depth N-1
+  --samples N         pathtrace samples per pixel, >= 1 (default 16)
+  --max-bounces N     pathtrace bounce limit (default 50)
+  --seed N            (default 42)
+  --threads N         render threads, 1..1024 (default 8)
+  --texture TARGET=SPEC  repeatable; textures the scene's objects before rendering
+                      TARGET: floor|spheres|teapots|cups|bodies|all (dielectric objects are skipped;
+                              teapots and cups: the objects of the first and of the second model that the
+                              scene places, where a model turned another way is another one; floor: the spheres of radius 100 and more)
+                      SPEC:   checker:SIZE:R,G,B         3D checker, object space
+                              checker-world:SIZE:R,G,B   3D checker, world space
+                              uvchecker:CELLS:R,G,B      checker in surface (u, v)
+                              marble:SCALE               marble noise, object space
+                              marble-world:SCALE         marble noise, world space
+                              image:PATH[:TILES]         JPEG, repeated TILES times over (u, v)
+                              image-world:PATH:SIZE      JPEG, planar X-Z world, repeats every SIZE
+                              grid:N[:TILES]             procedural N x N grid, tiled as image
+                              grid-world:N:SIZE          procedural N x N grid, planar X-Z world
+                      TILES defaults to 1 (image shown once, clamped); PATH may contain colons
+                      colours R,G,B in [0,1]; the material colour is the first colour
+                      e.g. --texture floor=checker-world:1:0.9,0.9,0.9 --texture teapots=marble:4
+  --bump TARGET=SPEC  repeatable; bump-maps the built scene's objects, after any --texture
+                      TARGET: same as --texture (dielectric objects are skipped)
+                      SPEC:   noise:SCALE:STRENGTH            Perlin height, object space
+                              image:PATH:STRENGTH[:TILES]     JPEG luminance height, surface (u, v)
+                              image-world:PATH:STRENGTH:SIZE  JPEG luminance height, world space
+                              grid:N:STRENGTH[:TILES]         procedural N x N grid height
+                      STRENGTH >= 0 (typical 0.1..1); TILES defaults to 1
+                      e.g. --bump teapots=noise:6:0.5
+  --emissive TARGET=R,G,B  repeatable; makes the built scene's objects emit light (diffuse light)
+                      TARGET: same as --texture (dielectric objects are included)
+                      R,G,B >= 0, may exceed 1 for bright lights; the material keeps any --texture
+                      and --bump, so --texture modulates the emitted colour
+                      e.g. --emissive spheres=4,3,2
+  --sky HR,HG,HB:ZR,ZG,ZB[:INTENSITY]  pathtrace sky for escaped rays (default
+                      1,1,1 : 0.5,0.7,1 and intensity 1). Colour = throughput * intensity *
+                      lerp(horizon, zenith, t), t = 0.5*(dir.y+1); components and intensity >= 0.
+                      A scene file's :band stays, its :stops go.
+                      A red evening sky: --sky 1.0,0.45,0.15:0.35,0.05,0.02
+  --aov LIST          comma-separated depth:PATH.f32 and/or normal:PATH.f32
+                      (paths must not contain commas). depth: the CPU tracer's true primary-ray
+                      z-depth (distance along the view axis, scene units; float32 little-endian,
+                      row 0 = top, NaN = sky), PATH-ids.i32 (hit object index, -1 = none), PATH.json.
+                      normal: the geometric shading normal before bump mapping, 3 float32 per pixel,
+                      OpenCV camera space (x right, y down, z forward), flipped to face the camera
+                      (z < 0), NaN = sky; PATH.json.
+  --aov-only true|false  with --aov: true skips the image render (default false).
+                      Not with --benchmark
+  --benchmark N       N timed repetitions after one warm-up (default 0)
+  --ray-stats         profiling only, no image: trace the primary rays (one per pixel, pixel centre)
+                      single-threaded and print per-ray averages of the tracer's cost counters (root
+                      refinements, their Newton steps and how many converged, node tests, leaves),
+                      scene shape and wall time, then one RAYSTATS line of key=value. With --render-mode
+                      pathtrace it traces every path ray (camera, bounces, all samples) and reports per-path
+                      averages. Not with --benchmark or --aov.
+  --help              print this text
+engine (no options; docs/engine-choices.md): exact box gates on every quadtree node, one scene
+tree over the quadtree parts two levels down (binned SAH, four boxes per node), one adaptive quadtree per patch, and in
+every leaf the gates reach every crossing of the ray (proven by the leaf's flat tile, or else found by
+subdivision with the Krawczyk test), refined by Newton to 1e-9 (object space)
+plus the rounding of its coordinates, and verified on the surface; the nearest crossing wins.
+exit 0
+
+$ --scene nope
+error: scene file not found: scenes/nope.scene.edn
+exit 2
+
+$ --render-mode nope
+error: --render-mode must be one of surface|pathtrace, got 'nope'
+exit 2
+
+$ --aov-only maybe
+error: --aov-only must be one of false|true, got 'maybe'
+exit 2
+
+$ --aov-only true
+error: --aov-only needs --aov depth:PATH.f32 and/or normal:PATH.f32
+exit 2
+
+$ --sky 1,1:0,0,0
+error: --sky expects HR,HG,HB:ZR,ZG,ZB[:INTENSITY], got '1,1:0,0,0'
+exit 2
+
+$ --ray-stats --benchmark 2
+error: --ray-stats does not combine with --benchmark
+exit 2
+
+$ --seed 2147483648
+error: --seed expects an integer, got '2147483648'
+exit 2
+
+$ --threads 0
+error: --threads must be in [1,1024], got 0
+exit 2
+
+$ --levels 9
+error: --levels must be in [2,8], got 9
+exit 2
+
+$ --benchmark 2 --width 40 --height 20
+scene: ch12 built in X ms (levels=7)
+scene-bvh: items=51937 nodes=26187 depth=12 build=X ms
+threads: 8
+output: PICTURE (40x20)
+hits: 613 of 800
+render: X ms
+benchmark: 2 rep(s) after 1 warm-up, wall ms min=X median=X max=X
+last render: X ms
+OK render-mode=surface scene=ch12 size=40x20 hits=613 output=PICTURE
+exit 0
+
+$ --scene-file tests/scenes/features/builtin.scene.edn --scene ch12
+error: give either --scene or --scene-file, not both
+exit 2
+
+$ --scene-file scenes/catalogue.scene.edn --width 9000
+error: --width must be in [1,8192], got 9000
+exit 2
+
+$ --scene-file tests/scenes/modes/render-mode.scene.edn
+error: tests/scenes/modes/render-mode.scene.edn:1:56: :render :mode: unknown key :mode
+exit 2
+
+$ --width 8 --height 8
+scene: ch12 built in X ms (levels=7)
+scene-bvh: items=51937 nodes=26187 depth=12 build=X ms
+threads: 8
+output: PICTURE (8x8)
+hits: 48 of 64
+render: X ms
+OK render-mode=surface scene=ch12 size=8x8 hits=48 output=PICTURE
+exit 0
+
+$ --scene everything --width 8 --height 8
+scene: everything built in X ms (levels=7)
+scene-bvh: items=4791 nodes=2365 depth=10 build=X ms
+threads: 8
+output: PICTURE (8x8)
+hits: 48 of 64
+render: X ms
+OK render-mode=surface scene=everything size=8x8 hits=48 output=PICTURE
+exit 0
+
+$ --width 8 --height 8 --ray-stats --aov depth:OUT/x.f32
+error: --ray-stats does not combine with --aov
+exit 2
+
+$ --width 8 --height 8 --benchmark 2 --aov depth:OUT/x.f32 --aov-only true
+error: --aov-only does not combine with --benchmark
+exit 2
+
+$ --width 8 --height 8 --aov depth:OUT/x.f32,normal:OUT/./x.f32
+error: two outputs go to the same file: OUT/./x.f32
+exit 2
+
+$ --no-such-option
+error: unknown option --no-such-option
+exit 2
+
+$ --scene-file scenes/ch12.scene.edn --width 0
+error: --width must be in [1,8192], got 0
+exit 2
+
+$ --scene-file scenes/ch12.scene.edn --samples x
+error: --samples expects an integer, got 'x'
+exit 2
+
+$ --seed
+error: missing value for --seed
+exit 2
+
+$ --scene-file scenes/ch12.scene.edn --sky +NaN,1,1:1,1,1
+error: --sky values must be finite and >= 0, got '+NaN'
+exit 2
+
+$ --scene-file tests/scenes/fixtures/include/base.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/fixtures/include/base.scene.edn:2:1: missing :objects
+exit 2
+
+$ --scene-file scenes/ch12.scene.edn --texture floor=marble:x --width 8 --height 8
+error: --texture floor=marble:x: SCALE expects a number, got 'x'
+exit 2
+
+$ --scene-file scenes/ch12.scene.edn --texture floor=bogus --ray-stats
+error: --texture floor=bogus: unknown texture kind 'bogus' (checker|checker-world|uvchecker|marble|marble-world|image|image-world|grid|grid-world)
+exit 2
+
+$ --scene-file scenes/ch12.scene.edn --width 8 --height 8 --bump floor=noise:1:x
+error: --bump floor=noise:1:x: STRENGTH expects a number, got 'x'
+exit 2
+
+$ --scene-file scenes/ch12.scene.edn --width 8 --height 8 --bump teapots=image:models/textures/nope.jpg:0.5
+error: --bump teapots=image:models/textures/nope.jpg:0.5: cannot read image models/textures/nope.jpg: No such file or directory (os error 2)
+exit 2
+
+$ --scene-file scenes/ch12.scene.edn --width 8 --height 8 --emissive spheres=1,2
+error: --emissive spheres=1,2: emissive colour must be R,G,B, got '1,2'
+exit 2
+
+$ --scene-file scenes/ch12.scene.edn --width 8 --height 8 --emissive spheres=NaN,1,1
+error: --emissive spheres=NaN,1,1: emissive colour component must be finite, got NaN
+exit 2
+
+$ --scene-file scenes/ch12.scene.edn --width 8 --height 8 --texture floor=grid:0
+error: --texture floor=grid:0: grid N must be in [1,1024], got 0
+exit 2
+
+$ --scene-file scenes/ch12.scene.edn --width 8 --height 8 --texture spheres=image:models/textures/nope.jpg
+error: --texture spheres=image:models/textures/nope.jpg: cannot read image models/textures/nope.jpg: No such file or directory (os error 2)
+exit 2
+
+$ --scene-file scenes/ch12.scene.edn --width 8 --height 8 --texture floor=checker:1:2,0,0 --texture spheres=marble:-1
+error: --texture floor=checker:1:2,0,0: colour component must be in [0,1], got 2
+exit 2
+
+$ --scene-file scenes/ch12.scene.edn --width 8 --height 8 --texture floor=marble:1 --bump floor=bogus --emissive spheres=x
+error: --bump floor=bogus: unknown bump kind 'bogus' (noise|image|image-world|grid)
+exit 2
+
+$ --scene-file scenes/ch12.scene.edn --width 8 --height 8 --emissive spheres=x --texture floor=bogus
+error: --texture floor=bogus: unknown texture kind 'bogus' (checker|checker-world|uvchecker|marble|marble-world|image|image-world|grid|grid-world)
+exit 2
+
+$ --scene-file scenes/ch12.scene.edn --width 0 --texture floor=bogus
+error: --width must be in [1,8192], got 0
+exit 2
+
+$ --scene-file scenes/ch12.scene.edn --texture floor=bogus --width 0
+error: --width must be in [1,8192], got 0
+exit 2
+
+$ --scene-file scenes/ch12.scene.edn --texture nowhere=marble:1
+error: --texture: unknown target 'nowhere', must be one of floor|spheres|teapots|cups|bodies|all
+exit 2
+
+$ --scene-file scenes/ch12.scene.edn --width 8 --height 8 --texture spheres=image:models/textures/LICENSES.md
+error: --texture spheres=image:models/textures/LICENSES.md: cannot read image models/textures/LICENSES.md: unsupported or unreadable image: LICENSES.md
+exit 2
+
+$ --scene-file scenes/ch12.scene.edn --width 8 --height 8 --texture spheres=image:models/textures
+error: --texture spheres=image:models/textures: cannot read image models/textures: Is a directory (os error 21)
+exit 2
+
+$ --scene-file scenes/ch12.scene.edn --width 8 --height 8 --bump floor=image-world:models/textures/LICENSES.md:0.5:2
+error: --bump floor=image-world:models/textures/LICENSES.md:0.5:2: cannot read image models/textures/LICENSES.md: unsupported or unreadable image: LICENSES.md
+exit 2
+
+$ --scene-file tests/scenes/fixtures/nonfinite/err/nan-rib.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/fixtures/nonfinite/err/nan-rib.scene.edn:2:15: :models :m :rib: REPO/tests/scenes/fixtures/nonfinite/err/../nan.rib: line 6: only numbers are allowed inside [ ], found 'NaN'
+exit 2
+
+$ --scene-file tests/scenes/fixtures/nonfinite/err/nant-rib.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/fixtures/nonfinite/err/nant-rib.scene.edn:2:15: :models :m :rib: REPO/tests/scenes/fixtures/nonfinite/err/../nant.rib: line 8: Translate needs 3 numbers
+exit 2
+
+$ --sky 0x1p1,1,1:1,1,1 --scene-file scenes/ch12.scene.edn --width 8 --height 8
+scene: ch12 built in X ms (levels=7)
+scene-bvh: items=51937 nodes=26187 depth=12 build=X ms
+threads: 8
+output: PICTURE (8x8)
+hits: 48 of 64
+render: X ms
+OK render-mode=surface scene=ch12 size=8x8 hits=48 output=PICTURE
+exit 0
+
+$ --sky 0x1p-3,1,1:1,1,1 --scene-file scenes/ch12.scene.edn --width 8 --height 8
+scene: ch12 built in X ms (levels=7)
+scene-bvh: items=51937 nodes=26187 depth=12 build=X ms
+threads: 8
+output: PICTURE (8x8)
+hits: 48 of 64
+render: X ms
+OK render-mode=surface scene=ch12 size=8x8 hits=48 output=PICTURE
+exit 0
+
+$ --sky 0x1p-1074,1,1:1,1,1 --scene-file scenes/ch12.scene.edn --width 8 --height 8
+scene: ch12 built in X ms (levels=7)
+scene-bvh: items=51937 nodes=26187 depth=12 build=X ms
+threads: 8
+output: PICTURE (8x8)
+hits: 48 of 64
+render: X ms
+OK render-mode=surface scene=ch12 size=8x8 hits=48 output=PICTURE
+exit 0
+
+$ --sky 0x1.fffffffffffffp1023,1,1:1,1,1 --scene-file scenes/ch12.scene.edn --width 8 --height 8
+scene: ch12 built in X ms (levels=7)
+scene-bvh: items=51937 nodes=26187 depth=12 build=X ms
+threads: 8
+output: PICTURE (8x8)
+hits: 48 of 64
+render: X ms
+OK render-mode=surface scene=ch12 size=8x8 hits=48 output=PICTURE
+exit 0
+
+$ --sky 0x1p1024,1,1:1,1,1 --scene-file scenes/ch12.scene.edn --width 8 --height 8
+error: --sky values must be finite and >= 0, got '0x1p1024'
+exit 2
+
+$ --sky 0x.p1,1,1:1,1,1 --scene-file scenes/ch12.scene.edn --width 8 --height 8
+error: --sky expects HR,HG,HB:ZR,ZG,ZB[:INTENSITY], got '0x.p1,1,1:1,1,1'
+exit 2
+
+$ --sky 0x1p-1,0x.8p0,1:0x1p-2,0,0x1.8p-1 --scene-file scenes/ch12.scene.edn --width 8 --height 8
+scene: ch12 built in X ms (levels=7)
+scene-bvh: items=51937 nodes=26187 depth=12 build=X ms
+threads: 8
+output: PICTURE (8x8)
+hits: 48 of 64
+render: X ms
+OK render-mode=surface scene=ch12 size=8x8 hits=48 output=PICTURE
+exit 0
+
+$ --scene-file scenes/ch12.scene.edn --width ٣ --height ٤
+scene: ch12 built in X ms (levels=7)
+scene-bvh: items=51937 nodes=26187 depth=12 build=X ms
+threads: 8
+output: PICTURE (3x4)
+hits: 9 of 12
+render: X ms
+OK render-mode=surface scene=ch12 size=3x4 hits=9 output=PICTURE
+exit 0
+
+$ --width ８ --height 4 --scene-file scenes/ch12.scene.edn
+scene: ch12 built in X ms (levels=7)
+scene-bvh: items=51937 nodes=26187 depth=12 build=X ms
+threads: 8
+output: PICTURE (8x4)
+hits: 24 of 32
+render: X ms
+OK render-mode=surface scene=ch12 size=8x4 hits=24 output=PICTURE
+exit 0
+
+$ --seed -٤٢ --scene-file scenes/ch12.scene.edn --width 8 --height 4
+scene: ch12 built in X ms (levels=7)
+scene-bvh: items=51937 nodes=26187 depth=12 build=X ms
+threads: 8
+output: PICTURE (8x4)
+hits: 24 of 32
+render: X ms
+OK render-mode=surface scene=ch12 size=8x4 hits=24 output=PICTURE
+exit 0
+
+$ --scene-file scenes/ch12.scene.edn --width 𝟖 --height 4
+error: --width expects an integer, got '𝟖'
+exit 2
+
+$ --scene-file scenes/ch12.scene.edn --width 8 --height 8 --texture floor=checker:0x1p-1:1,1,1
+scene: ch12 built in X ms (levels=7)
+texture floor: checker:0x1p-1:1,1,1 -> 1 objects
+scene-bvh: items=51937 nodes=26187 depth=12 build=X ms
+threads: 8
+output: PICTURE (8x8)
+hits: 48 of 64
+render: X ms
+OK render-mode=surface scene=ch12 size=8x8 hits=48 output=PICTURE
+exit 0
+
+$ --scene-file scenes/ch12.scene.edn --width 8 --height 8 --texture floor=grid:٤
+scene: ch12 built in X ms (levels=7)
+texture floor: grid:٤ -> 1 objects
+scene-bvh: items=51937 nodes=26187 depth=12 build=X ms
+threads: 8
+output: PICTURE (8x8)
+hits: 48 of 64
+render: X ms
+OK render-mode=surface scene=ch12 size=8x8 hits=48 output=PICTURE
+exit 0
+
+$ --scene-file tests/scenes/fixtures/numbers/err/hex-rib.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/fixtures/numbers/err/hex-rib.scene.edn:2:15: :models :m :rib: REPO/tests/scenes/fixtures/numbers/err/../hex.rib: line 6: unexpected token '0x1p1'
+exit 2
+
+$ --scene-file tests/scenes/fixtures/numbers/err/no-break-space-rib.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/fixtures/numbers/err/no-break-space-rib.scene.edn:2:15: :models :m :rib: REPO/tests/scenes/fixtures/numbers/err/../no-break-space.rib: line 1: unexpected token ' Patch'
+exit 2
+
+$ --scene-file tests/scenes/fixtures/numbers/err/edn-arab.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/fixtures/numbers/err/edn-arab.scene.edn:1:45: bad number '٤٠'
+exit 2
+
+$ --scene-file tests/scenes/fixtures/numbers/err/edn-emsp.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+scene: edn-emsp built in X ms (levels=7)
+scene-bvh: items=2 nodes=1 depth=1 build=X ms
+threads: 8
+output: PICTURE (8x8)
+render: X ms
+OK render-mode=pathtrace scene=edn-emsp size=8x8 output=PICTURE
+exit 0
+
+$ --scene-file tests/scenes/fixtures/numbers/err/edn-hex.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/fixtures/numbers/err/edn-hex.scene.edn:1:45: bad number '0x28'
+exit 2
+
+$ --scene-file scenes/ch12.scene.edn --width 8 --height 8 --texture spheres=image:tests/scenes/fixtures/jpeg/wood-hdr700.jpg
+error: --texture spheres=image:tests/scenes/fixtures/jpeg/wood-hdr700.jpg: cannot read image tests/scenes/fixtures/jpeg/wood-hdr700.jpg: No image data present to read
+exit 2
+
+$ --scene-file scenes/ch12.scene.edn --width 8 --height 8 --texture spheres=image:tests/scenes/fixtures/jpeg/soi-only.jpg
+error: --texture spheres=image:tests/scenes/fixtures/jpeg/soi-only.jpg: cannot read image tests/scenes/fixtures/jpeg/soi-only.jpg: No image data present to read
+exit 2
+
+$ --scene-file scenes/ch12.scene.edn --width 8 --height 8 --output .
+error: cannot write .: it is a directory
+exit 1
+
+$ --scene-file scenes/ch12.scene.edn --width 8 --height 8 --threads 40000
+error: --threads must be in [1,1024], got 40000
+exit 2
+
+$ --scene-file scenes/ch12.scene.edn --width 8 --height 8 --threads 32768
+error: --threads must be in [1,1024], got 32768
+exit 2
+
+$ --scene-file scenes/ch12.scene.edn --width 8 --height 8 --threads 2147483647
+error: --threads must be in [1,1024], got 2147483647
+exit 2
+
+$ --scene-file scenes/ch12.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1 --threads 40000
+error: --threads must be in [1,1024], got 40000
+exit 2
+
+$ --scene-file scenes/ch12.scene.edn --width 8 --height 8 --output models
+error: cannot write models: it is a directory
+exit 1
+
+$ --scene-file scenes/bpt.scene.edn --render-mode pathtrace --width 120 --height 90 --samples 4 --seed 3
+scene: bpt built in X ms (levels=7)
+scene-bvh: items=512 nodes=251 depth=6 build=X ms
+threads: 8
+output: PICTURE (120x90)
+render: X ms
+OK render-mode=pathtrace scene=bpt size=120x90 output=PICTURE
+exit 0
+
+$ --scene-file scenes/catalogue.scene.edn --render-mode pathtrace --width 120 --height 90 --samples 4 --seed 3
+scene: catalogue built in X ms (levels=7)
+scene-bvh: items=5803 nodes=2841 depth=10 build=X ms
+threads: 8
+output: PICTURE (120x90)
+render: X ms
+OK render-mode=pathtrace scene=catalogue size=120x90 output=PICTURE
+exit 0
+
+$ --scene-file scenes/ch12.scene.edn --render-mode pathtrace --width 120 --height 90 --samples 4 --seed 3
+scene: ch12 built in X ms (levels=7)
+scene-bvh: items=51937 nodes=26187 depth=12 build=X ms
+threads: 8
+output: PICTURE (120x90)
+render: X ms
+OK render-mode=pathtrace scene=ch12 size=120x90 output=PICTURE
+exit 0
+
+$ --scene-file scenes/everything.scene.edn --render-mode pathtrace --width 120 --height 90 --samples 4 --seed 3
+scene: everything built in X ms (levels=7)
+scene-bvh: items=4791 nodes=2365 depth=10 build=X ms
+threads: 8
+output: PICTURE (120x90)
+render: X ms
+OK render-mode=pathtrace scene=everything size=120x90 output=PICTURE
+exit 0
+
+$ --scene-file scenes/example.scene.edn --render-mode pathtrace --width 120 --height 90 --samples 4 --seed 3
+scene: example built in X ms (levels=7)
+scene-bvh: items=205 nodes=107 depth=7 build=X ms
+threads: 8
+output: PICTURE (120x90)
+render: X ms
+OK render-mode=pathtrace scene=example size=120x90 output=PICTURE
+exit 0
+
+$ --scene-file scenes/gallery.scene.edn --render-mode pathtrace --width 120 --height 90 --samples 4 --seed 3
+scene: gallery built in X ms (levels=7)
+scene-bvh: items=4259 nodes=2037 depth=9 build=X ms
+threads: 8
+output: PICTURE (120x90)
+render: X ms
+OK render-mode=pathtrace scene=gallery size=120x90 output=PICTURE
+exit 0
+
+$ --scene-file scenes/showcase.scene.edn --render-mode pathtrace --width 120 --height 90 --samples 4 --seed 3
+scene: showcase built in X ms (levels=7)
+scene-bvh: items=1537 nodes=736 depth=8 build=X ms
+threads: 8
+output: PICTURE (120x90)
+render: X ms
+OK render-mode=pathtrace scene=showcase size=120x90 output=PICTURE
+exit 0
+
+$ --scene-file scenes/teatime.scene.edn --render-mode pathtrace --width 120 --height 90 --samples 4 --seed 3
+scene: teatime built in X ms (levels=7)
+scene-bvh: items=126195 nodes=61551 depth=14 build=X ms
+threads: 8
+output: PICTURE (120x90)
+render: X ms
+OK render-mode=pathtrace scene=teatime size=120x90 output=PICTURE
+exit 0
+
+$ --scene-file tests/scenes/features/builtin.scene.edn --render-mode pathtrace --width 120 --height 90 --samples 4 --seed 3
+scene: builtin built in X ms (levels=7)
+scene-bvh: items=33 nodes=13 depth=3 build=X ms
+threads: 8
+output: PICTURE (120x90)
+render: X ms
+OK render-mode=pathtrace scene=builtin size=120x90 output=PICTURE
+exit 0
+
+$ --scene-file tests/scenes/features/f1.scene.edn --render-mode pathtrace --width 120 --height 90 --samples 4 --seed 3
+scene: f1 built in X ms (levels=7)
+scene-bvh: items=326 nodes=150 depth=7 build=X ms
+threads: 8
+output: PICTURE (120x90)
+render: X ms
+OK render-mode=pathtrace scene=f1 size=120x90 output=PICTURE
+exit 0
+
+$ --scene-file tests/scenes/features/f2.scene.edn --render-mode pathtrace --width 120 --height 90 --samples 4 --seed 3
+scene: f2 built in X ms (levels=7)
+scene-bvh: items=6 nodes=3 depth=2 build=X ms
+threads: 8
+output: PICTURE (120x90)
+render: X ms
+OK render-mode=pathtrace scene=f2 size=120x90 output=PICTURE
+exit 0
+
+$ --scene-file tests/scenes/features/f2b.scene.edn --render-mode pathtrace --width 120 --height 90 --samples 4 --seed 3
+scene: f2b built in X ms (levels=7)
+scene-bvh: items=6 nodes=2 depth=2 build=X ms
+threads: 8
+output: PICTURE (120x90)
+render: X ms
+OK render-mode=pathtrace scene=f2b size=120x90 output=PICTURE
+exit 0
+
+$ --scene-file tests/scenes/features/f3.scene.edn --render-mode pathtrace --width 120 --height 90 --samples 4 --seed 3
+scene: f3 built in X ms (levels=7)
+scene-bvh: items=326 nodes=159 depth=7 build=X ms
+threads: 8
+output: PICTURE (120x90)
+render: X ms
+OK render-mode=pathtrace scene=f3 size=120x90 output=PICTURE
+exit 0
+
+$ --scene-file tests/scenes/features/f4.scene.edn --render-mode pathtrace --width 120 --height 90 --samples 4 --seed 3
+scene: f4 built in X ms (levels=7)
+scene-bvh: items=386 nodes=183 depth=6 build=X ms
+threads: 8
+output: PICTURE (120x90)
+render: X ms
+OK render-mode=pathtrace scene=f4 size=120x90 output=PICTURE
+exit 0
+
+$ --scene-file tests/scenes/features/f4b.scene.edn --render-mode pathtrace --width 120 --height 90 --samples 4 --seed 3
+scene: f4b built in X ms (levels=7)
+scene-bvh: items=386 nodes=183 depth=6 build=X ms
+threads: 8
+output: PICTURE (120x90)
+render: X ms
+OK render-mode=pathtrace scene=f4b size=120x90 output=PICTURE
+exit 0
+
+$ --scene-file tests/scenes/features/f5.scene.edn --render-mode pathtrace --width 120 --height 90 --samples 4 --seed 3
+scene: f5 built in X ms (levels=7)
+scene-bvh: items=416 nodes=205 depth=7 build=X ms
+threads: 8
+output: PICTURE (120x90)
+render: X ms
+OK render-mode=pathtrace scene=f5 size=120x90 output=PICTURE
+exit 0
+
+$ --scene-file tests/scenes/features/f5b.scene.edn --render-mode pathtrace --width 120 --height 90 --samples 4 --seed 3
+scene: f5b built in X ms (levels=7)
+scene-bvh: items=416 nodes=201 depth=7 build=X ms
+threads: 8
+output: PICTURE (120x90)
+render: X ms
+OK render-mode=pathtrace scene=f5b size=120x90 output=PICTURE
+exit 0
+
+$ --scene-file tests/scenes/features/f6.scene.edn --render-mode pathtrace --width 120 --height 90 --samples 4 --seed 3
+scene: f6 built in X ms (levels=7)
+scene-bvh: items=32 nodes=21 depth=3 build=X ms
+threads: 8
+output: PICTURE (120x90)
+render: X ms
+OK render-mode=pathtrace scene=f6 size=120x90 output=PICTURE
+exit 0
+
+$ --scene-file tests/scenes/features/f6b.scene.edn --render-mode pathtrace --width 120 --height 90 --samples 4 --seed 3
+scene: f6b built in X ms (levels=7)
+scene-bvh: items=32 nodes=21 depth=3 build=X ms
+threads: 8
+output: PICTURE (120x90)
+render: X ms
+OK render-mode=pathtrace scene=f6b size=120x90 output=PICTURE
+exit 0
+
+$ --scene-file tests/scenes/features/f7.scene.edn --render-mode pathtrace --width 120 --height 90 --samples 4 --seed 3
+scene: f7 built in X ms (levels=7)
+scene-bvh: items=128 nodes=72 depth=4 build=X ms
+threads: 8
+output: PICTURE (120x90)
+render: X ms
+OK render-mode=pathtrace scene=f7 size=120x90 output=PICTURE
+exit 0
+
+$ --scene-file tests/scenes/features/f7b.scene.edn --render-mode pathtrace --width 120 --height 90 --samples 4 --seed 3
+scene: f7b built in X ms (levels=7)
+scene-bvh: items=128 nodes=72 depth=4 build=X ms
+threads: 8
+output: PICTURE (120x90)
+render: X ms
+OK render-mode=pathtrace scene=f7b size=120x90 output=PICTURE
+exit 0
+
+$ --scene-file tests/scenes/features/f8.scene.edn --render-mode pathtrace --width 120 --height 90 --samples 4 --seed 3
+scene: f8 built in X ms (levels=7)
+scene-bvh: items=16 nodes=5 depth=2 build=X ms
+threads: 8
+output: PICTURE (120x90)
+render: X ms
+OK render-mode=pathtrace scene=f8 size=120x90 output=PICTURE
+exit 0
+
+$ --scene-file tests/scenes/features/f8b.scene.edn --render-mode pathtrace --width 120 --height 90 --samples 4 --seed 3
+scene: f8b built in X ms (levels=7)
+scene-bvh: items=16 nodes=5 depth=2 build=X ms
+threads: 8
+output: PICTURE (120x90)
+render: X ms
+OK render-mode=pathtrace scene=f8b size=120x90 output=PICTURE
+exit 0
+
+$ --scene-file tests/scenes/features/l1.scene.edn --render-mode pathtrace --width 120 --height 90 --samples 4 --seed 3
+scene: l1 built in X ms (levels=7)
+scene-bvh: items=598 nodes=277 depth=8 build=X ms
+threads: 8
+output: PICTURE (120x90)
+render: X ms
+OK render-mode=pathtrace scene=l1 size=120x90 output=PICTURE
+exit 0
+
+$ --scene-file tests/scenes/features/l2.scene.edn --render-mode pathtrace --width 120 --height 90 --samples 4 --seed 3
+scene: l2 built in X ms (levels=7)
+scene-bvh: items=774 nodes=357 depth=8 build=X ms
+threads: 8
+output: PICTURE (120x90)
+render: X ms
+OK render-mode=pathtrace scene=l2 size=120x90 output=PICTURE
+exit 0
+
+$ --scene-file tests/scenes/features/look1.scene.edn --render-mode pathtrace --width 120 --height 90 --samples 4 --seed 3
+scene: look1 built in X ms (levels=7)
+scene-bvh: items=519 nodes=245 depth=7 build=X ms
+threads: 8
+output: PICTURE (120x90)
+render: X ms
+OK render-mode=pathtrace scene=look1 size=120x90 output=PICTURE
+exit 0
+
+$ --scene-file tests/scenes/features/p1.scene.edn --render-mode pathtrace --width 120 --height 90 --samples 4 --seed 3
+scene: p1 built in X ms (levels=7)
+scene-bvh: items=180 nodes=87 depth=5 build=X ms
+threads: 8
+output: PICTURE (120x90)
+render: X ms
+OK render-mode=pathtrace scene=p1 size=120x90 output=PICTURE
+exit 0
+
+$ --scene-file tests/scenes/features/p2.scene.edn --render-mode pathtrace --width 120 --height 90 --samples 4 --seed 3
+scene: p2 built in X ms (levels=7)
+scene-bvh: items=180 nodes=88 depth=5 build=X ms
+threads: 8
+output: PICTURE (120x90)
+render: X ms
+OK render-mode=pathtrace scene=p2 size=120x90 output=PICTURE
+exit 0
+
+$ --scene-file tests/scenes/features/sky2.scene.edn --render-mode pathtrace --width 120 --height 90 --samples 4 --seed 3
+scene: sky2 built in X ms (levels=7)
+scene-bvh: items=3 nodes=1 depth=1 build=X ms
+threads: 8
+output: PICTURE (120x90)
+render: X ms
+OK render-mode=pathtrace scene=sky2 size=120x90 output=PICTURE
+exit 0
+
+$ --scene-file tests/scenes/features/t10.scene.edn --render-mode pathtrace --width 120 --height 90 --samples 4 --seed 3
+scene: t10 built in X ms (levels=7)
+scene-bvh: items=192 nodes=103 depth=5 build=X ms
+threads: 8
+output: PICTURE (120x90)
+render: X ms
+OK render-mode=pathtrace scene=t10 size=120x90 output=PICTURE
+exit 0
+
+$ --scene-file tests/scenes/features/t10b.scene.edn --render-mode pathtrace --width 120 --height 90 --samples 4 --seed 3
+scene: t10b built in X ms (levels=7)
+scene-bvh: items=192 nodes=91 depth=6 build=X ms
+threads: 8
+output: PICTURE (120x90)
+render: X ms
+OK render-mode=pathtrace scene=t10b size=120x90 output=PICTURE
+exit 0
+
+$ --scene-file tests/scenes/features/t10c.scene.edn --render-mode pathtrace --width 120 --height 90 --samples 4 --seed 3
+scene: t10c built in X ms (levels=7)
+scene-bvh: items=192 nodes=103 depth=5 build=X ms
+threads: 8
+output: PICTURE (120x90)
+render: X ms
+OK render-mode=pathtrace scene=t10c size=120x90 output=PICTURE
+exit 0
+
+$ --scene-file tests/scenes/features/t8.scene.edn --render-mode pathtrace --width 120 --height 90 --samples 4 --seed 3
+scene: t8 built in X ms (levels=6)
+scene-bvh: items=3041 nodes=1489 depth=9 build=X ms
+threads: 8
+output: PICTURE (120x90)
+render: X ms
+OK render-mode=pathtrace scene=t8 size=120x90 output=PICTURE
+exit 0
+
+$ --scene-file tests/scenes/features/t9.scene.edn --render-mode pathtrace --width 120 --height 90 --samples 4 --seed 3
+scene: t9 built in X ms (levels=7)
+scene-bvh: items=416 nodes=209 depth=6 build=X ms
+threads: 8
+output: PICTURE (120x90)
+render: X ms
+OK render-mode=pathtrace scene=t9 size=120x90 output=PICTURE
+exit 0
+
+$ --scene-file tests/scenes/fixtures/edge/spheres-only.scene.edn --render-mode pathtrace --width 120 --height 90 --samples 4 --seed 3
+scene: spheres-only built in X ms (levels=7)
+scene-bvh: items=3 nodes=1 depth=1 build=X ms
+threads: 8
+output: PICTURE (120x90)
+render: X ms
+OK render-mode=pathtrace scene=spheres-only size=120x90 output=PICTURE
+exit 0
+
+$ --scene-file tests/scenes/fixtures/gateleak/bg-dense.scene.edn --render-mode pathtrace --width 120 --height 90 --samples 4 --seed 3
+scene: bg-dense built in X ms (levels=7)
+scene-bvh: items=1 nodes=1 depth=1 build=X ms
+threads: 8
+output: PICTURE (120x90)
+render: X ms
+OK render-mode=pathtrace scene=bg-dense size=120x90 output=PICTURE
+exit 0
+
+$ --scene-file tests/scenes/fixtures/gateleak/bg-grid.scene.edn --render-mode pathtrace --width 120 --height 90 --samples 4 --seed 3
+scene: bg-grid built in X ms (levels=7)
+scene-bvh: items=1 nodes=1 depth=1 build=X ms
+threads: 8
+output: PICTURE (120x90)
+render: X ms
+OK render-mode=pathtrace scene=bg-grid size=120x90 output=PICTURE
+exit 0
+
+$ --scene-file tests/scenes/fixtures/gateleak/bg-shift.scene.edn --render-mode pathtrace --width 120 --height 90 --samples 4 --seed 3
+scene: bg-shift built in X ms (levels=7)
+scene-bvh: items=1 nodes=1 depth=1 build=X ms
+threads: 8
+output: PICTURE (120x90)
+render: X ms
+OK render-mode=pathtrace scene=bg-shift size=120x90 output=PICTURE
+exit 0
+
+$ --scene-file tests/scenes/fixtures/gateleak/g1.scene.edn --render-mode pathtrace --width 120 --height 90 --samples 4 --seed 3
+scene: g1 built in X ms (levels=7)
+scene-bvh: items=400 nodes=213 depth=5 build=X ms
+threads: 8
+output: PICTURE (120x90)
+render: X ms
+OK render-mode=pathtrace scene=g1 size=120x90 output=PICTURE
+exit 0
+
+$ --scene-file tests/scenes/fixtures/include/shapes.scene.edn --render-mode pathtrace --width 120 --height 90 --samples 4 --seed 3
+scene: shapes built in X ms (levels=7)
+scene-bvh: items=518 nodes=251 depth=7 build=X ms
+threads: 8
+output: PICTURE (120x90)
+render: X ms
+OK render-mode=pathtrace scene=shapes size=120x90 output=PICTURE
+exit 0
+
+$ --scene-file tests/scenes/fixtures/models/closed-teapot.scene.edn --render-mode pathtrace --width 120 --height 90 --samples 4 --seed 3
+scene: closed-teapot built in X ms (levels=7)
+scene-bvh: items=1729 nodes=808 depth=9 build=X ms
+threads: 8
+output: PICTURE (120x90)
+render: X ms
+OK render-mode=pathtrace scene=closed-teapot size=120x90 output=PICTURE
+exit 0
+
+$ --scene-file tests/scenes/fixtures/models/fixed-teapot.scene.edn --render-mode pathtrace --width 120 --height 90 --samples 4 --seed 3
+scene: fixed-teapot built in X ms (levels=7)
+scene-bvh: items=1537 nodes=715 depth=8 build=X ms
+threads: 8
+output: PICTURE (120x90)
+render: X ms
+OK render-mode=pathtrace scene=fixed-teapot size=120x90 output=PICTURE
+exit 0
+
+$ --scene-file tests/scenes/fixtures/models/teaspoon.scene.edn --render-mode pathtrace --width 120 --height 90 --samples 4 --seed 3
+scene: teaspoon built in X ms (levels=7)
+scene-bvh: items=256 nodes=116 depth=6 build=X ms
+threads: 8
+output: PICTURE (120x90)
+render: X ms
+OK render-mode=pathtrace scene=teaspoon size=120x90 output=PICTURE
+exit 0
+
+$ --scene-file tests/scenes/fixtures/nonfinite/big-bpt.scene.edn --render-mode pathtrace --width 120 --height 90 --samples 4 --seed 3
+scene: big-bpt built in X ms (levels=7)
+scene-bvh: items=1 nodes=1 depth=1 build=X ms
+threads: 8
+output: PICTURE (120x90)
+render: X ms
+OK render-mode=pathtrace scene=big-bpt size=120x90 output=PICTURE
+exit 0
+
+$ --scene-file tests/scenes/fixtures/nonfinite/big-obj.scene.edn --render-mode pathtrace --width 120 --height 90 --samples 4 --seed 3
+scene: big-obj built in X ms (levels=7)
+scene-bvh: items=1 nodes=1 depth=1 build=X ms
+threads: 8
+output: PICTURE (120x90)
+render: X ms
+OK render-mode=pathtrace scene=big-obj size=120x90 output=PICTURE
+exit 0
+
+$ --scene-file tests/scenes/fixtures/nonfinite/inf-bpt.scene.edn --render-mode pathtrace --width 120 --height 90 --samples 4 --seed 3
+scene: inf-bpt built in X ms (levels=7)
+scene-bvh: items=1 nodes=1 depth=1 build=X ms
+threads: 8
+output: PICTURE (120x90)
+render: X ms
+OK render-mode=pathtrace scene=inf-bpt size=120x90 output=PICTURE
+exit 0
+
+$ --scene-file tests/scenes/fixtures/nonfinite/inf-obj.scene.edn --render-mode pathtrace --width 120 --height 90 --samples 4 --seed 3
+scene: inf-obj built in X ms (levels=7)
+scene-bvh: items=1 nodes=1 depth=1 build=X ms
+threads: 8
+output: PICTURE (120x90)
+render: X ms
+OK render-mode=pathtrace scene=inf-obj size=120x90 output=PICTURE
+exit 0
+
+$ --scene-file tests/scenes/fixtures/nonfinite/nan-bpt.scene.edn --render-mode pathtrace --width 120 --height 90 --samples 4 --seed 3
+scene: nan-bpt built in X ms (levels=7)
+scene-bvh: items=1 nodes=1 depth=1 build=X ms
+threads: 8
+output: PICTURE (120x90)
+render: X ms
+OK render-mode=pathtrace scene=nan-bpt size=120x90 output=PICTURE
+exit 0
+
+$ --scene-file tests/scenes/fixtures/nonfinite/nan-obj.scene.edn --render-mode pathtrace --width 120 --height 90 --samples 4 --seed 3
+scene: nan-obj built in X ms (levels=7)
+scene-bvh: items=1 nodes=1 depth=1 build=X ms
+threads: 8
+output: PICTURE (120x90)
+render: X ms
+OK render-mode=pathtrace scene=nan-obj size=120x90 output=PICTURE
+exit 0
+
+$ --scene-file tests/scenes/fixtures/numbers/hex-bpt.scene.edn --render-mode pathtrace --width 120 --height 90 --samples 4 --seed 3
+scene: hex-bpt built in X ms (levels=7)
+scene-bvh: items=17 nodes=6 depth=3 build=X ms
+threads: 8
+output: PICTURE (120x90)
+render: X ms
+OK render-mode=pathtrace scene=hex-bpt size=120x90 output=PICTURE
+exit 0
+
+$ --scene-file tests/scenes/fixtures/numbers/hex-obj.scene.edn --render-mode pathtrace --width 120 --height 90 --samples 4 --seed 3
+scene: hex-obj built in X ms (levels=7)
+scene-bvh: items=49 nodes=20 depth=4 build=X ms
+threads: 8
+output: PICTURE (120x90)
+render: X ms
+OK render-mode=pathtrace scene=hex-obj size=120x90 output=PICTURE
+exit 0
+
+$ --scene-file tests/scenes/fixtures/numbers/separator-rib.scene.edn --render-mode pathtrace --width 120 --height 90 --samples 4 --seed 3
+scene: separator-rib built in X ms (levels=7)
+scene-bvh: items=2 nodes=1 depth=1 build=X ms
+threads: 8
+output: PICTURE (120x90)
+render: X ms
+OK render-mode=pathtrace scene=separator-rib size=120x90 output=PICTURE
+exit 0
+
+$ --scene-file tests/scenes/errors/bpt-arab.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/bpt-arab.scene.edn:2:15: :models :m :bpt: REPO/tests/scenes/errors/bpt/arab.bpt: Invalid coordinate at line 3: ٣
+exit 2
+
+$ --scene-file tests/scenes/errors/bpt-arabsec.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/bpt-arabsec.scene.edn:2:15: :models :m :bpt: REPO/tests/scenes/errors/bpt/arabsec.bpt: Unsupported section '٣ ٣' at line 2: only bicubic 3 3 patches are supported
+exit 2
+
+$ --scene-file tests/scenes/errors/bpt-badnum.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/bpt-badnum.scene.edn:2:15: :models :m :bpt: REPO/tests/scenes/errors/bpt/badnum.bpt: Invalid coordinate at line 2: abc
+exit 2
+
+$ --scene-file tests/scenes/errors/bpt-big.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+scene: bpt-big built in X ms (levels=7)
+scene-bvh: items=0 nodes=1 depth=1 build=X ms
+threads: 8
+output: PICTURE (8x8)
+render: X ms
+OK render-mode=pathtrace scene=bpt-big size=8x8 output=PICTURE
+exit 0
+
+$ --scene-file tests/scenes/errors/bpt-declared.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/bpt-declared.scene.edn:2:15: :models :m :bpt: REPO/tests/scenes/errors/bpt/declared.bpt: BPT declares 2 patches but contains 1
+exit 2
+
+$ --scene-file tests/scenes/errors/bpt-degenerate.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/bpt-degenerate.scene.edn:4:12: :objects[0]: all control points coincide; cannot normalize
+exit 2
+
+$ --scene-file tests/scenes/errors/bpt-empty.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/bpt-empty.scene.edn:2:15: :models :m :bpt: no bicubic Bézier patches in REPO/tests/scenes/errors/bpt/empty.bpt
+exit 2
+
+$ --scene-file tests/scenes/errors/bpt-exotic.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+scene: bpt-exotic built in X ms (levels=7)
+scene-bvh: items=16 nodes=6 depth=3 build=X ms
+threads: 8
+output: PICTURE (8x8)
+render: X ms
+OK render-mode=pathtrace scene=bpt-exotic size=8x8 output=PICTURE
+exit 0
+
+$ --scene-file tests/scenes/errors/bpt-extra.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/bpt-extra.scene.edn:2:15: :models :m :bpt: REPO/tests/scenes/errors/bpt/extra.bpt: Unexpected data after 48 control values at line 18
+exit 2
+
+$ --scene-file tests/scenes/errors/bpt-hex.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+scene: bpt-hex built in X ms (levels=7)
+scene-bvh: items=16 nodes=5 depth=2 build=X ms
+threads: 8
+output: PICTURE (8x8)
+render: X ms
+OK render-mode=pathtrace scene=bpt-hex size=8x8 output=PICTURE
+exit 0
+
+$ --scene-file tests/scenes/errors/bpt-incomplete.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/bpt-incomplete.scene.edn:2:15: :models :m :bpt: REPO/tests/scenes/errors/bpt/incomplete.bpt: Incomplete BPT patch ending at line 16: expected 48 coordinates, got 45
+exit 2
+
+$ --scene-file tests/scenes/errors/bpt-inf.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+scene: bpt-inf built in X ms (levels=7)
+scene-bvh: items=0 nodes=1 depth=1 build=X ms
+threads: 8
+output: PICTURE (8x8)
+render: X ms
+OK render-mode=pathtrace scene=bpt-inf size=8x8 output=PICTURE
+exit 0
+
+$ --scene-file tests/scenes/errors/bpt-ints.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/bpt-ints.scene.edn:4:12: :objects[0]: all control points coincide; cannot normalize
+exit 2
+
+$ --scene-file tests/scenes/errors/bpt-nan.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+scene: bpt-nan built in X ms (levels=7)
+scene-bvh: items=0 nodes=1 depth=1 build=X ms
+threads: 8
+output: PICTURE (8x8)
+render: X ms
+OK render-mode=pathtrace scene=bpt-nan size=8x8 output=PICTURE
+exit 0
+
+$ --scene-file tests/scenes/errors/bpt-sec34.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/bpt-sec34.scene.edn:2:15: :models :m :bpt: REPO/tests/scenes/errors/bpt/sec34.bpt: Unsupported section '3 4' at line 1: only bicubic 3 3 patches are supported
+exit 2
+
+$ --scene-file tests/scenes/errors/bpt-short.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/bpt-short.scene.edn:2:15: :models :m :bpt: REPO/tests/scenes/errors/bpt/short.bpt: Incomplete BPT patch ending at line 2: expected 48 coordinates, got 0
+exit 2
+
+$ --scene-file tests/scenes/errors/e01.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/e01.scene.edn:1:1: missing :objects
+exit 2
+
+$ --scene-file tests/scenes/errors/e02.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/e02.scene.edn:1:11: :camera :lookfrom: unknown key :lookfrom (renamed: use :from)
+exit 2
+
+$ --scene-file tests/scenes/errors/e03.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/e03.scene.edn:1:121: :objects[0] :sphere :radius: must be positive, got -1.0
+exit 2
+
+$ --scene-file tests/scenes/errors/e04.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/e04.scene.edn:1:47: unsupported syntax '#_'
+exit 2
+
+$ --scene-file tests/scenes/errors/e05.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/e05.scene.edn:1:47: unsupported syntax '#{'
+exit 2
+
+$ --scene-file tests/scenes/errors/e06.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/e06.scene.edn:1:5: unsupported syntax '\char'
+exit 2
+
+$ --scene-file tests/scenes/errors/e07.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/e07.scene.edn:1:5: unsupported ratio '1/2'
+exit 2
+
+$ --scene-file tests/scenes/errors/e08.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/e08.scene.edn:1:5: bad number '1.'
+exit 2
+
+$ --scene-file tests/scenes/errors/e09.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/e09.scene.edn:1:5: unsupported symbol '.5'
+exit 2
+
+$ --scene-file tests/scenes/errors/e10.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/e10.scene.edn:1:5: number out of range '1e400'
+exit 2
+
+$ --scene-file tests/scenes/errors/e11.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/e11.scene.edn:1:5: integer out of range '9223372036854775808'
+exit 2
+
+$ --scene-file tests/scenes/errors/e12.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/e12.scene.edn:1:7: duplicate map key :a
+exit 2
+
+$ --scene-file tests/scenes/errors/e13.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/e13.scene.edn:1:10: unterminated vector '['
+exit 2
+
+$ --scene-file tests/scenes/errors/e14.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/e14.scene.edn:1:6: unsupported escape '\q'
+exit 2
+
+$ --scene-file tests/scenes/errors/e15.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/e15.scene.edn:1:56: :render :levels: must be 2..8, got 1
+exit 2
+
+$ --scene-file tests/scenes/errors/e16.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/e16.scene.edn:2:11: :render :width: must be 1..8192, got 0
+exit 2
+
+$ --scene-file tests/scenes/errors/e17.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/e17.scene.edn:1:94: :objects[0] :material: unknown material :zz (did you mean :a?)
+exit 2
+
+$ --scene-file tests/scenes/errors/e18.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/e18.scene.edn:1:96: :objects[0] :shape: unknown :shape :boxx (valid: box, cube, tetrahedron, octahedron, dodecahedron, icosahedron, pyramid, quad, polygon, cylinder, cone, torus, barrel, column, revolve, extrude, rounded-box, loft, sweep, coons) (did you mean :box?)
+exit 2
+
+$ --scene-file tests/scenes/errors/e19.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/e19.scene.edn:1:114: :objects[0] :size: expected 3 numbers, got 2
+exit 2
+
+$ --scene-file tests/scenes/errors/e20.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/e20.scene.edn:1:95: :objects[0]: size must be positive and finite: -1.0
+exit 2
+
+$ --scene-file tests/scenes/errors/e21.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/e21.scene.edn:1:95: :objects[0]: radius must be smaller than half the smallest size
+exit 2
+
+$ --scene-file tests/scenes/errors/e22.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/e22.scene.edn:1:95: :objects[0]: radius must be finite and >= 0
+exit 2
+
+$ --scene-file tests/scenes/errors/e23.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/e23.scene.edn:1:95: :objects[0]: loft needs at least two sections
+exit 2
+
+$ --scene-file tests/scenes/errors/e24.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/e24.scene.edn:1:139: :objects[0] :deform[0] :bend :axis: axis must be :x, :y or :z, got :w
+exit 2
+
+$ --scene-file tests/scenes/errors/e25.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/e25.scene.edn:1:131: :objects[0] :deform[0]: deform entry needs exactly one of :bend, :twist, :taper
+exit 2
+
+$ --scene-file tests/scenes/errors/e26.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/e26.scene.edn:1:131: :objects[0] :deform[0]: unknown deform :wiggle (expected :bend, :twist or :taper)
+exit 2
+
+$ --scene-file tests/scenes/errors/e27.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/e27.scene.edn:1:114: :objects[0] :c0: expected 4 points, got 3
+exit 2
+
+$ --scene-file tests/scenes/errors/e28.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/e28.scene.edn:1:136: :objects[0] :at: not allowed on a :sphere object
+exit 2
+
+$ --scene-file tests/scenes/errors/e29.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/e29.scene.edn:1:95: :objects[0]: expected exactly one of :sphere :model :shape :patches
+exit 2
+
+$ --scene-file tests/scenes/errors/e30.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/e30.scene.edn:1:122: :objects[0] :epsilon: must be positive, got 0.0
+exit 2
+
+$ --scene-file tests/scenes/errors/e31.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/e31.scene.edn:1:96: :objects[0] :model: unknown model :nope
+exit 2
+
+$ --scene-file tests/scenes/errors/e32.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/e32.scene.edn:1:96: :objects[0] :patches: cannot read REPO/tests/scenes/errors/nofile.bpt: No such file or directory (os error 2)
+exit 2
+
+$ --scene-file tests/scenes/errors/e33.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/e33.scene.edn:1:59: :models :m: expected exactly one of :bpt, :rib, :obj
+exit 2
+
+$ --scene-file tests/scenes/errors/e34.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/e34.scene.edn:1:94: :models :m :transform: unknown transform :teapt (did you mean :teapot?)
+exit 2
+
+$ --scene-file tests/scenes/errors/e35.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/e35.scene.edn:1:52: :sky: missing :zenith
+exit 2
+
+$ --scene-file tests/scenes/errors/e36.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/e36.scene.edn:1:60: :sky :stops: sky stops: need 2..8, got 1
+exit 2
+
+$ --scene-file tests/scenes/errors/e37.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/e37.scene.edn:1:60: :sky :stops: sky stop t must be increasing in [0,1]: 0.0
+exit 2
+
+$ --scene-file tests/scenes/errors/e38.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/e38.scene.edn:1:52: :sky: sky band must satisfy 0 <= lo < hi <= 1: 0.8, 0.2
+exit 2
+
+$ --scene-file tests/scenes/errors/e39.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/e39.scene.edn:1:52: :sky: :stops cannot be combined with :horizon, :zenith or :band
+exit 2
+
+$ --scene-file tests/scenes/errors/e40.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/e40.scene.edn:1:29: :camera :at: must differ from :from
+exit 2
+
+$ --scene-file tests/scenes/errors/e41.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/e41.scene.edn:1:37: :camera :vfov: must be < 180, got 200.0
+exit 2
+
+$ --scene-file tests/scenes/errors/e42.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/e42.scene.edn:1:41: :camera :up: must not be parallel to :from - :at
+exit 2
+
+$ --scene-file tests/scenes/errors/e43.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/e43.scene.edn:1:41: :camera :up: must be non-zero
+exit 2
+
+$ --scene-file tests/scenes/errors/e44.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/e44.scene.edn:1:12: :include[0]: include not found: nothere.scene.edn
+exit 2
+
+$ --scene-file tests/scenes/errors/e45.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/e45.scene.edn:1:59: :bogus: unknown key :bogus
+exit 2
+
+$ --scene-file tests/scenes/errors/e46.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/e46.scene.edn: expected a map at top level, got a vector
+exit 2
+
+$ --scene-file tests/scenes/errors/e47.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/e47.scene.edn:1:95: :objects[0]: r must be positive, got 0.0
+exit 2
+
+$ --scene-file tests/scenes/errors/e48.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/e48.scene.edn:1:95: :objects[0]: torus needs R >= r, got R=0.1 r=0.5
+exit 2
+
+$ --scene-file tests/scenes/errors/e49.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/e49.scene.edn:1:95: :objects[0]: extrude profile must be closed (last point equal to first)
+exit 2
+
+$ --scene-file tests/scenes/errors/e50.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/e50.scene.edn:1:120: :objects[0] :points: polygon needs at least 3 points, got 2
+exit 2
+
+$ --scene-file tests/scenes/errors/e51.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/e51.scene.edn:1:95: :objects[0]: expected exactly one of :sphere :model :shape :patches
+exit 2
+
+$ --scene-file tests/scenes/errors/e52.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/e52.scene.edn:1:61: :textures :t: missing :color
+exit 2
+
+$ --scene-file tests/scenes/errors/e53.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/e53.scene.edn:1:62: :materials :m: expected exactly one of :lambertian :metal :dielectric :emissive
+exit 2
+
+$ --scene-file tests/scenes/errors/e54.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/e54.scene.edn:1:83: :materials :m :texture: unknown texture :zz
+exit 2
+
+$ --scene-file tests/scenes/errors/e55.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/e55.scene.edn:1:76: :materials :m :lambertian[0]: must be >= 0, got -1.0
+exit 2
+
+$ --scene-file tests/scenes/errors/e56.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/e56.scene.edn:1:59: :materials: map keys must be keywords, got a string
+exit 2
+
+$ --scene-file tests/scenes/errors/e57.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+scene: e57 built in X ms (levels=7)
+scene-bvh: items=6 nodes=2 depth=2 build=X ms
+threads: 8
+output: PICTURE (8x8)
+render: X ms
+OK render-mode=pathtrace scene=e57 size=8x8 output=PICTURE
+exit 0
+
+$ --scene-file tests/scenes/errors/e58.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/e58.scene.edn:1:117: :objects[0] :size[1]: expected a number, got nil
+exit 2
+
+$ --scene-file tests/scenes/errors/e59.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+scene: e59 built in X ms (levels=7)
+scene-bvh: items=1 nodes=1 depth=1 build=X ms
+threads: 8
+output: PICTURE (8x8)
+render: X ms
+OK render-mode=pathtrace scene=e59 size=8x8 output=PICTURE
+exit 0
+
+$ --scene-file tests/scenes/errors/e60.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/e60.scene.edn:1:114: patches-only scene contains a sphere at :objects[0]
+exit 2
+
+$ --scene-file tests/scenes/errors/e61.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/e61.scene.edn:1:58: :objects[0] :patches: REPO/tests/scenes/errors/bad.bpt: Incomplete BPT patch ending at line 3: expected 48 coordinates, got 3
+exit 2
+
+$ --scene-file tests/scenes/errors/e62.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/e62.scene.edn:4:31: :objects[0] :rotate: expected 3 numbers, got 2
+exit 2
+
+$ --scene-file tests/scenes/errors/inc_cycle_a.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: REPO/tests/scenes/errors/inc_cycle_b.scene.edn:1:12: :include[0]: include cycle: inc_cycle_a.scene.edn -> inc_cycle_b.scene.edn -> inc_cycle_a.scene.edn
+exit 2
+
+$ --scene-file tests/scenes/errors/inc_cycle_b.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: REPO/tests/scenes/errors/inc_cycle_a.scene.edn:1:12: :include[0]: include cycle: inc_cycle_b.scene.edn -> inc_cycle_a.scene.edn -> inc_cycle_b.scene.edn
+exit 2
+
+$ --scene-file tests/scenes/errors/inc_ok.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+scene: inc_ok built in X ms (levels=7)
+scene-bvh: items=9 nodes=3 depth=3 build=X ms
+threads: 8
+output: PICTURE (8x8)
+render: X ms
+OK render-mode=pathtrace scene=inc_ok size=8x8 output=PICTURE
+exit 0
+
+$ --scene-file tests/scenes/errors/m_b1.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/m_b1.scene.edn:3:13: :objects[0] :patches: no bicubic Bézier patches in REPO/tests/scenes/errors/m/b1.bpt
+exit 2
+
+$ --scene-file tests/scenes/errors/m_b10.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/m_b10.scene.edn:3:13: :objects[0] :patches: REPO/tests/scenes/errors/m/b10.bpt: BPT declares 2 patches but contains 1
+exit 2
+
+$ --scene-file tests/scenes/errors/m_b11.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+scene: m_b11 built in X ms (levels=7)
+scene-bvh: items=1 nodes=1 depth=1 build=X ms
+threads: 8
+output: PICTURE (8x8)
+render: X ms
+OK render-mode=pathtrace scene=m_b11 size=8x8 output=PICTURE
+exit 0
+
+$ --scene-file tests/scenes/errors/m_b2.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/m_b2.scene.edn:3:13: :objects[0] :patches: REPO/tests/scenes/errors/m/b2.bpt: Unsupported section '0 0' at line 2: only bicubic 3 3 patches are supported
+exit 2
+
+$ --scene-file tests/scenes/errors/m_b3.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/m_b3.scene.edn:3:13: :objects[0] :patches: REPO/tests/scenes/errors/m/b3.bpt: BPT declares 2 patches but contains 0
+exit 2
+
+$ --scene-file tests/scenes/errors/m_b4.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/m_b4.scene.edn:3:13: :objects[0] :patches: REPO/tests/scenes/errors/m/b4.bpt: BPT declares 1 patches but contains 0
+exit 2
+
+$ --scene-file tests/scenes/errors/m_b5.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/m_b5.scene.edn:3:13: :objects[0] :patches: no bicubic Bézier patches in REPO/tests/scenes/errors/m/b5.bpt
+exit 2
+
+$ --scene-file tests/scenes/errors/m_b6.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/m_b6.scene.edn:3:13: :objects[0] :patches: REPO/tests/scenes/errors/m/b6.bpt: BPT declares 1 patches but contains 0
+exit 2
+
+$ --scene-file tests/scenes/errors/m_b7.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/m_b7.scene.edn:3:13: :objects[0] :patches: REPO/tests/scenes/errors/m/b7.bpt: BPT declares 1 patches but contains 0
+exit 2
+
+$ --scene-file tests/scenes/errors/m_b8.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/m_b8.scene.edn:3:13: :objects[0] :patches: REPO/tests/scenes/errors/m/b8.bpt: Invalid coordinate at line 3: zz
+exit 2
+
+$ --scene-file tests/scenes/errors/m_b9.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/m_b9.scene.edn:3:13: :objects[0] :patches: REPO/tests/scenes/errors/m/b9.bpt: Unexpected data after 48 control values at line 3
+exit 2
+
+$ --scene-file tests/scenes/errors/m_o1.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/m_o1.scene.edn:3:15: :models :o :obj: REPO/tests/scenes/errors/m/o1.obj: line 1: surf before cstype
+exit 2
+
+$ --scene-file tests/scenes/errors/m_o10.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/m_o10.scene.edn:3:15: :models :o :obj: REPO/tests/scenes/errors/m/o10.obj: line 19: parm needs 'u' or 'v' followed by values
+exit 2
+
+$ --scene-file tests/scenes/errors/m_o11.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/m_o11.scene.edn:3:15: :models :o :obj: REPO/tests/scenes/errors/m/o11.obj: line 19: invalid integer 'x'
+exit 2
+
+$ --scene-file tests/scenes/errors/m_o12.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/m_o12.scene.edn:3:15: :models :o :obj: no bicubic Bézier patches in REPO/tests/scenes/errors/m/o12.obj
+exit 2
+
+$ --scene-file tests/scenes/errors/m_o13.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/m_o13.scene.edn:3:15: :models :o :obj: no bicubic Bézier patches in REPO/tests/scenes/errors/m/o13.obj
+exit 2
+
+$ --scene-file tests/scenes/errors/m_o14.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/m_o14.scene.edn:3:15: :models :o :obj: no bicubic Bézier patches in REPO/tests/scenes/errors/m/o14.obj
+exit 2
+
+$ --scene-file tests/scenes/errors/m_o15.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/m_o15.scene.edn:3:15: :models :o :obj: no bicubic Bézier patches in REPO/tests/scenes/errors/m/o15.obj
+exit 2
+
+$ --scene-file tests/scenes/errors/m_o16.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/m_o16.scene.edn:3:15: :models :o :obj: REPO/tests/scenes/errors/m/o16.obj: line 3: v needs x y z [w], got 2 values
+exit 2
+
+$ --scene-file tests/scenes/errors/m_o17.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/m_o17.scene.edn:3:15: :models :o :obj: REPO/tests/scenes/errors/m/o17.obj: line 3: invalid number 'a'
+exit 2
+
+$ --scene-file tests/scenes/errors/m_o18.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/m_o18.scene.edn:3:15: :models :o :obj: REPO/tests/scenes/errors/m/o18.obj: line 1: cstype needs a type
+exit 2
+
+$ --scene-file tests/scenes/errors/m_o19.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/m_o19.scene.edn:3:15: :models :o :obj: REPO/tests/scenes/errors/m/o19.obj: line 19: invalid number 'q'
+exit 2
+
+$ --scene-file tests/scenes/errors/m_o2.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/m_o2.scene.edn:3:15: :models :o :obj: REPO/tests/scenes/errors/m/o2.obj: line 2: surf needs s0 s1 t0 t1 and control vertices
+exit 2
+
+$ --scene-file tests/scenes/errors/m_o3.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/m_o3.scene.edn:3:15: :models :o :obj: REPO/tests/scenes/errors/m/o3.obj: line 2: invalid integer 'x'
+exit 2
+
+$ --scene-file tests/scenes/errors/m_o4.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/m_o4.scene.edn:3:15: :models :o :obj: no bicubic Bézier patches in REPO/tests/scenes/errors/m/o4.obj
+exit 2
+
+$ --scene-file tests/scenes/errors/m_o5.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/m_o5.scene.edn:3:15: :models :o :obj: REPO/tests/scenes/errors/m/o5.obj: line 19: surf has 17 control vertices, expected 16 for 1x1 spans (add parm u/v for a multi-span surface)
+exit 2
+
+$ --scene-file tests/scenes/errors/m_o6.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/m_o6.scene.edn:3:15: :models :o :obj: REPO/tests/scenes/errors/m/o6.obj: line 19: vertex reference 0 is invalid
+exit 2
+
+$ --scene-file tests/scenes/errors/m_o7.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/m_o7.scene.edn:3:15: :models :o :obj: REPO/tests/scenes/errors/m/o7.obj: line 19: vertex reference 99 out of range (16 defined)
+exit 2
+
+$ --scene-file tests/scenes/errors/m_o8.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/m_o8.scene.edn:3:15: :models :o :obj: REPO/tests/scenes/errors/m/o8.obj: line 19: parm u values must increase
+exit 2
+
+$ --scene-file tests/scenes/errors/m_o9.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/m_o9.scene.edn:3:15: :models :o :obj: REPO/tests/scenes/errors/m/o9.obj: line 20: parm u needs at least two values
+exit 2
+
+$ --scene-file tests/scenes/errors/m_r1.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/m_r1.scene.edn:3:15: :models :o :rib: REPO/tests/scenes/errors/m/r1.rib: line 2: expected 48 values for P (16 points), got 3
+exit 2
+
+$ --scene-file tests/scenes/errors/m_r10.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/m_r10.scene.edn:3:15: :models :o :rib: REPO/tests/scenes/errors/m/r10.rib: line 1: expected a statement keyword, found '1'
+exit 2
+
+$ --scene-file tests/scenes/errors/m_r11.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/m_r11.scene.edn:3:15: :models :o :rib: REPO/tests/scenes/errors/m/r11.rib: line 1: only numbers are allowed inside [ ], found 'a'
+exit 2
+
+$ --scene-file tests/scenes/errors/m_r12.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/m_r12.scene.edn:3:15: :models :o :rib: REPO/tests/scenes/errors/m/r12.rib: line 1: unterminated '['
+exit 2
+
+$ --scene-file tests/scenes/errors/m_r13.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/m_r13.scene.edn:3:15: :models :o :rib: REPO/tests/scenes/errors/m/r13.rib: line 1: unexpected ']'
+exit 2
+
+$ --scene-file tests/scenes/errors/m_r14.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/m_r14.scene.edn:3:15: :models :o :rib: REPO/tests/scenes/errors/m/r14.rib: line 1: unexpected token '@foo'
+exit 2
+
+$ --scene-file tests/scenes/errors/m_r15.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/m_r15.scene.edn:3:15: :models :o :rib: REPO/tests/scenes/errors/m/r15.rib: line 1: Basis needs 4 arguments: ubasis ustep vbasis vstep
+exit 2
+
+$ --scene-file tests/scenes/errors/m_r16.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/m_r16.scene.edn:3:15: :models :o :rib: REPO/tests/scenes/errors/m/r16.rib: line 1: Basis needs a positive integer as argument 2
+exit 2
+
+$ --scene-file tests/scenes/errors/m_r17.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/m_r17.scene.edn:3:15: :models :o :rib: REPO/tests/scenes/errors/m/r17.rib: line 1: Basis needs a positive integer as argument 2
+exit 2
+
+$ --scene-file tests/scenes/errors/m_r18.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/m_r18.scene.edn:3:15: :models :o :rib: REPO/tests/scenes/errors/m/r18.rib: line 1: expected 60 values for P (20 points), got 1
+exit 2
+
+$ --scene-file tests/scenes/errors/m_r19.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/m_r19.scene.edn:3:15: :models :o :rib: REPO/tests/scenes/errors/m/r19.rib: line 1: expected "periodic" or "nonperiodic", got "foo"
+exit 2
+
+$ --scene-file tests/scenes/errors/m_r2.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/m_r2.scene.edn:3:15: :models :o :rib: REPO/tests/scenes/errors/m/r2.rib: line 2: Patch has no P or Pw
+exit 2
+
+$ --scene-file tests/scenes/errors/m_r20.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/m_r20.scene.edn:4:12: :objects[0]: all control points coincide; cannot normalize
+exit 2
+
+$ --scene-file tests/scenes/errors/m_r21.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/m_r21.scene.edn:3:15: :models :o :rib: REPO/tests/scenes/errors/m/r21.rib: line 1: Patch has both P and Pw
+exit 2
+
+$ --scene-file tests/scenes/errors/m_r22.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/m_r22.scene.edn:3:15: :models :o :rib: REPO/tests/scenes/errors/m/r22.rib: line 1: rational Pw with w=2.0 is not supported (only w=1)
+exit 2
+
+$ --scene-file tests/scenes/errors/m_r23.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/m_r23.scene.edn:3:15: :models :o :rib: REPO/tests/scenes/errors/m/r23.rib: line 1: Patch has no P or Pw
+exit 2
+
+$ --scene-file tests/scenes/errors/m_r24.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/m_r24.scene.edn:3:15: :models :o :rib: REPO/tests/scenes/errors/m/r24.rib: line 1: parameter 'P' needs a [ ] value
+exit 2
+
+$ --scene-file tests/scenes/errors/m_r25.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/m_r25.scene.edn:3:15: :models :o :rib: REPO/tests/scenes/errors/m/r25.rib: line 2: Surface needs a quoted string as argument 1
+exit 2
+
+$ --scene-file tests/scenes/errors/m_r26.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/m_r26.scene.edn:3:15: :models :o :rib: REPO/tests/scenes/errors/m/r26.rib: line 1: Transform needs 16 numbers
+exit 2
+
+$ --scene-file tests/scenes/errors/m_r27.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/m_r27.scene.edn:3:15: :models :o :rib: REPO/tests/scenes/errors/m/r27.rib: line 1: Color needs 3 numbers
+exit 2
+
+$ --scene-file tests/scenes/errors/m_r28.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/m_r28.scene.edn:4:12: :objects[0]: all control points coincide; cannot normalize
+exit 2
+
+$ --scene-file tests/scenes/errors/m_r29.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/m_r29.scene.edn:3:15: :models :o :rib: REPO/tests/scenes/errors/m/r29.rib: line 1: unexpected token '1e'
+exit 2
+
+$ --scene-file tests/scenes/errors/m_r3.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/m_r3.scene.edn:3:15: :models :o :rib: REPO/tests/scenes/errors/m/r3.rib: line 1: AttributeEnd without matching AttributeBegin
+exit 2
+
+$ --scene-file tests/scenes/errors/m_r30.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+scene: m_r30 built in X ms (levels=7)
+scene-bvh: items=16 nodes=6 depth=5 build=X ms
+threads: 8
+output: PICTURE (8x8)
+render: X ms
+OK render-mode=pathtrace scene=m_r30 size=8x8 output=PICTURE
+exit 0
+
+$ --scene-file tests/scenes/errors/m_r4.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/m_r4.scene.edn:3:15: :models :o :rib: REPO/tests/scenes/errors/m/r4.rib: line 2: TransformEnd without matching TransformBegin
+exit 2
+
+$ --scene-file tests/scenes/errors/m_r5.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/m_r5.scene.edn:3:15: :models :o :rib: REPO/tests/scenes/errors/m/r5.rib: line 1: unclosed AttributeBegin
+exit 2
+
+$ --scene-file tests/scenes/errors/m_r6.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/m_r6.scene.edn:3:15: :models :o :rib: REPO/tests/scenes/errors/m/r6.rib: line 1: unterminated string (line break inside it)
+exit 2
+
+$ --scene-file tests/scenes/errors/m_r7.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/m_r7.scene.edn:3:15: :models :o :rib: REPO/tests/scenes/errors/m/r7.rib: line 1: unterminated string (line break inside it)
+exit 2
+
+$ --scene-file tests/scenes/errors/m_r8.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/m_r8.scene.edn:3:15: :models :o :rib: REPO/tests/scenes/errors/m/r8.rib: line 1: Rotate axis must be non-zero
+exit 2
+
+$ --scene-file tests/scenes/errors/m_r9.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+error: tests/scenes/errors/m_r9.scene.edn:3:15: :models :o :rib: REPO/tests/scenes/errors/m/r9.rib: line 1: Translate needs 3 numbers
+exit 2

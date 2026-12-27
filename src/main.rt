@@ -1,0 +1,283 @@
+//! boom-bezier: a path tracer for bicubic Bézier patches, with one engine (docs/engine-choices.md). The options choose
+//! the scene, the image and the output (app/config.rt).
+//! This file: build, prepare, render, benchmark, --aov, --ray-stats.
+
+#![dialect(Rust)]
+
+/// The command line: its options, and the reports it can ask for besides the image.
+mod app {
+    pub mod aov;
+    pub mod config;
+    pub mod raystats;
+    pub mod usage;
+}
+
+/// One ray against one Bézier patch: the surface, where the ray may cross it, and the refined crossing.
+mod bezier {
+    pub mod counters;
+    pub mod newton;
+    pub mod patch;
+    pub mod roots;
+    pub mod tile;
+}
+
+/// What crosses the edge of the program: files and their formats, numbers as text, and errors in words.
+mod io {
+    pub mod edn;
+    pub mod error;
+    pub mod numbers;
+    pub mod jpeg;
+    pub mod paths;
+    pub mod png;
+    pub mod text;
+}
+
+/// Numbers, vectors, rays, boxes, spheres and random numbers. Nothing here knows of a patch or a scene.
+mod math {
+    pub mod aabb;
+    pub mod lanes;
+    pub mod libm;
+    pub mod placement;
+    pub mod ray;
+    pub mod rng;
+    pub mod sphere;
+    pub mod vec3;
+}
+
+/// From a scene to an image: packed trees, the scene BVH, the tracer and the two render modes.
+mod render {
+    pub mod bvh;
+    pub mod packed;
+    pub mod parallel;
+    pub mod pathtrace;
+    pub mod surface;
+    pub mod trace;
+}
+
+/// From words to a scene: scene files, and the overrides of the command line.
+mod scene {
+    pub mod camera;
+    pub mod file;
+    pub mod geometry;
+    pub mod looks;
+    pub mod overrides;
+    pub mod val;
+    pub mod world;
+}
+
+/// What light does at a point: the colour and the bumps of a surface, how a material scatters, the lamps and the sky.
+mod shading {
+    pub mod bump;
+    pub mod image;
+    pub mod lamps;
+    pub mod material;
+    pub mod perlin;
+    pub mod sky;
+    pub mod spec;
+    pub mod srgb;
+    pub mod texture;
+}
+
+/// Everything that makes a list of patches: solids and curves by formula, and model files.
+mod shapes {
+    pub mod bpt;
+    pub mod freeform;
+    pub mod groups;
+    pub mod lathe;
+    pub mod obj;
+    pub mod pose;
+    pub mod rib;
+    pub mod solids;
+}
+
+use std::process::ExitCode;
+use std::time::Instant;
+
+use app::{aov, config, raystats, usage};
+use app::config::{Command, Config, RenderMode};
+use io::error::{Result, Usage};
+use io::numbers::{fixed, millis};
+use io::paths;
+use io::png::Image;
+use io::text::say;
+use math::ray::Ray;
+use math::rng::PixelSampler;
+use render::{bvh, packed, pathtrace, surface};
+use render::bvh::Bvh;
+use render::packed::Packed;
+use scene::{file, overrides};
+use scene::camera::Camera;
+use scene::world::Built;
+use shading::sky::Sky;
+
+/// Everything a render needs, after build and pack.
+struct Prep {
+    name: String,
+    camera: Camera,
+    p: Packed,
+    tree: Bvh,
+    /// one ray per pixel centre, for the surface mode and --aov
+    rays: Vec<Ray>,
+}
+
+/// One rendered image, in surface mode the number of its pixels that hit something, and the time it took.
+struct Frame {
+    image: Image,
+    hits: Option<usize>,
+    nanos: u128,
+}
+
+/// The scene and its `scene:` line, then the overrides.
+fn build_scene(c: &Config) -> Result<Built> {
+    let start = Instant::now();
+    let mut built = file::load(&c.scene, c.width as f64 / c.height as f64)?;
+    say(&format!("scene: {} built in {} ms (levels={})", built.name, millis(start.elapsed().as_nanos()), c.levels));
+    overrides::apply(&mut built.scene, &c.textures, &c.bumps, &c.emissives);
+    if let Some(sky) = &c.sky {
+        // a scene file's band stays; its stops are colours, so they go
+        built.sky = Sky { horizon: sky.horizon, zenith: sky.zenith, intensity: sky.intensity, band: built.sky.band, stops: Vec::new() };
+    }
+    Ok(built)
+}
+
+/// Pack, scene BVH, primary rays.
+fn prepare(built: Built, c: &Config) -> Prep {
+    let Built { name, scene, camera, sky } = built;
+    let p = packed::pack(scene, sky, c.levels);
+    let start = Instant::now();
+    let tree = bvh::build(&p);
+    let build_ms = start.elapsed().as_nanos() as f64 / 1e6;
+    say(&format!("scene-bvh: items={} nodes={} depth={} build={} ms", tree.item_count, tree.nodes.len(), tree.depth, fixed(build_ms, 1)));
+    let wants_rays = c.mode == RenderMode::Surface || c.aov.any();
+    let rays = if wants_rays { surface::primary_rays(&camera, c.width, c.height) } else { Vec::new() };
+    Prep { name, camera, p, tree, rays }
+}
+
+/// One image.
+fn render_frame(c: &Config, pr: &Prep) -> Frame {
+    let start = Instant::now();
+    if c.mode == RenderMode::PathTrace {
+        let sampler = PixelSampler { seed: c.seed as u32, samples: c.samples, width: c.width, height: c.height };
+        let image = pathtrace::render(&pr.p, &pr.tree, &pr.camera, &sampler, c.max_bounces, c.threads);
+        return Frame { image, hits: None, nanos: start.elapsed().as_nanos() };
+    }
+    let found = surface::trace_rays(&pr.p, &pr.tree, &pr.rays, c.threads);
+    let nanos = start.elapsed().as_nanos();
+    let image = surface::shade_surface(&found, &pr.rays, c.width, c.height);
+    Frame { image, hits: Some(found.iter().flatten().count()), nanos }
+}
+
+/// The image, written, and its report.
+fn render_to_file(c: &Config, pr: &Prep) -> Result<Frame> {
+    say(&format!("threads: {}", c.threads));
+    let frame = render_frame(c, pr);
+    paths::write_file(&c.output, &frame.image.encode())?;
+    say(&format!("output: {} ({}x{})", paths::absolute(&c.output), c.width, c.height));
+    if let Some(hits) = frame.hits {
+        say(&format!("hits: {} of {}", hits, c.pixels()));
+    }
+    say(&format!("render: {} ms", millis(frame.nanos)));
+    Ok(frame)
+}
+
+/// One warm-up render, then `reps` timed ones.
+fn benchmark(c: &Config, pr: &Prep, reps: usize) {
+    render_frame(c, pr);
+    let mut last = 0;
+    let mut walls: Vec<u128> = (0..reps).map(|_| {
+        let start = Instant::now();
+        last = render_frame(c, pr).nanos;
+        start.elapsed().as_nanos()
+    }).collect();
+    walls.sort();
+    // the middle one, or the mean of the middle two
+    let median = (walls[(reps - 1) / 2] + walls[reps / 2]) as f64 / 2.0;
+    say(&format!("benchmark: {} rep(s) after 1 warm-up, wall ms min={} median={} max={}", reps, millis(walls[0]),
+             fixed(median / 1e6, 3), millis(walls[reps - 1])));
+    say(&format!("last render: {} ms", millis(last)));
+}
+
+/// --aov: the primary rays' hits, written to the files asked for.
+fn write_aov(c: &Config, pr: &Prep) -> Result<()> {
+    let start = Instant::now();
+    let hits = surface::trace_rays(&pr.p, &pr.tree, &pr.rays, c.threads);
+    let nanos = start.elapsed().as_nanos();
+    let pass = aov::Pass { config: c, scene: &pr.name, camera: &pr.camera, rays: &pr.rays, hits: &hits, nanos };
+    if let Some(path) = &c.aov.depth {
+        pass.write_depth(path)?;
+    }
+    if let Some(path) = &c.aov.normal {
+        pass.write_normals(path)?;
+    }
+    Ok(())
+}
+
+/// Fails if a file that is asked for cannot be written, or two are the same one.
+fn prepare_outputs(c: &Config) -> Result<()> {
+    let picture = (!c.aov_only).then_some(&c.output);
+    let mut seen = Vec::new();
+    for path in [picture, c.aov.depth.as_ref(), c.aov.normal.as_ref()].into_iter().flatten() {
+        paths::prepare_output(path)?;
+        let real = paths::real_path(path);
+        if seen.contains(&real) {
+            return Err(Usage(format!("two outputs go to the same file: {}", path)));
+        }
+        seen.push(real);
+    }
+    Ok(())
+}
+
+/// --ray-stats, or --aov and the render.
+fn execute(c: &Config) -> Result<()> {
+    if !c.ray_stats {
+        prepare_outputs(c)?;
+    }
+    let pr = prepare(build_scene(c)?, c);
+    if c.ray_stats {
+        raystats::run(c, &pr.name, &pr.p, &pr.tree, &pr.camera, &pr.rays);
+        return Ok(());
+    }
+    if c.aov.any() {
+        write_aov(c, &pr)?;
+    }
+    let run = format!("render-mode={} scene={} size={}x{}", c.mode.name(), pr.name, c.width, c.height);
+    if c.aov_only {
+        let depth = c.aov.depth.as_ref().map_or(String::new(), |path| paths::absolute(path));
+        let normal = c.aov.normal.as_ref().map_or(String::new(), |path| format!(" normal={}", paths::absolute(path)));
+        say(&format!("OK aov-only {} aov={}{}", run, depth, normal));
+        return Ok(());
+    }
+    let frame = render_to_file(c, &pr)?;
+    if c.benchmark > 0 {
+        benchmark(c, &pr, c.benchmark);
+    }
+    let hits = frame.hits.map_or(String::new(), |hits| format!(" hits={}", hits));
+    say(&format!("OK {}{} output={}", run, hits, paths::absolute(&c.output)));
+    Ok(())
+}
+
+/// The `--threads` default, the same on every machine.
+const DEFAULT_THREADS: i64 = 8;
+
+/// The options, then --help or the render.
+fn run() -> Result<()> {
+    let args = std::env::args_os().skip(1).map(|arg| {
+        arg.into_string().map_err(|arg| Usage(format!("an argument is not UTF-8: '{}'", arg.to_string_lossy())))
+    });
+    match config::parse(&args.collect::<Result<Vec<String>>>()?, DEFAULT_THREADS)? {
+        Command::Help => say(usage::USAGE.trim_end()),
+        Command::Render(c) => execute(&c)?,
+    }
+    Ok(())
+}
+
+/// A failure prints `error: MESSAGE` and exits with its code.
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            say(&format!("error: {}", e));
+            ExitCode::from(e.exit_code())
+        }
+    }
+}

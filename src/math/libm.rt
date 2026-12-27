@@ -1,0 +1,314 @@
+#![dialect(Rust)]
+
+//! The program's own elementary functions, so that a render has the same bits on every machine.
+//!
+//! sin_cos and atan2 follow LLVM's libc (libc/src/__support, at fa241cf9d1d7: math/sincos_eval.h,
+//! math/range_reduction_double_common.h, math/range_reduction_double_fma.h, math/atan_utils.h, math/atan2.h,
+//! FPUtil/double_double.h). Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions; see
+//! LICENSE-LLVM.txt beside this file. SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+//! MODIFIED from the LLVM originals: translated from C++, joined into one file, the second, 128-bit pass removed, angles from
+//! 2^40 on reduced in another way.
+//!
+//! Every `mul_add` is one rounding on purpose: it is what makes the products of `Pair` exact.
+
+use core::f64::consts::PI;
+
+/// A number as the sum of two: `hi`, and in `lo` what it misses.
+#[derive(Clone, Copy)]
+struct Pair {
+    hi: f64,
+    lo: f64,
+}
+
+const fn pair(hi: f64, lo: f64) -> Pair {
+    Pair { hi, lo }
+}
+
+impl Pair {
+    /// a + b, exact when |a| >= |b| or a is 0.
+    fn sum(a: f64, b: f64) -> Pair {
+        let hi = a + b;
+        pair(hi, b - (hi - a))
+    }
+
+    /// a + b, exact.
+    fn sum_any(a: f64, b: f64) -> Pair {
+        let hi = a + b;
+        let of_b = hi - a;
+        pair(hi, (a - (hi - of_b)) + (b - of_b))
+    }
+
+    /// a * b, exact.
+    fn product(a: f64, b: f64) -> Pair {
+        let hi = a * b;
+        pair(hi, a.mul_add(b, -hi))
+    }
+
+    fn plus(self, b: Pair) -> Pair {
+        let s = Pair::sum(self.hi, b.hi);
+        Pair::sum(s.hi, s.lo + (self.lo + b.lo))
+    }
+
+    fn times(self, b: Pair) -> Pair {
+        let p = Pair::product(self.hi, b.hi);
+        pair(p.hi, self.lo.mul_add(b.hi, self.hi.mul_add(b.lo, p.lo)))
+    }
+
+    fn over(self, b: Pair) -> Pair {
+        let inverse = 1.0 / b.hi;
+        let hi = self.hi * inverse;
+        pair(hi, inverse * ((-b.hi).mul_add(hi, self.hi) + (-b.lo).mul_add(hi, self.lo)))
+    }
+
+    fn negated(self) -> Pair {
+        pair(-self.hi, -self.lo)
+    }
+
+    fn value(self) -> f64 {
+        self.hi + self.lo
+    }
+}
+
+// ---------------------------------------------------------------- sin, cos
+
+/// Below this sin(x) is x.
+const TINY: f64 = 1.0 / (1u64 << 26) as f64;
+/// From here on x is taken modulo the f64 nearest to 2 pi, which is off by less than one unit in the last place of x.
+const FAR: f64 = (1u64 << 40) as f64;
+
+/// The sine and cosine of x. x is k steps of pi/128 and a small rest u; sin(a + b) = sin a cos b + cos a sin b.
+#[inline]
+pub fn sin_cos(x: f64) -> (f64, f64) {
+    let (k, u) = steps(if x.abs() < FAR { x } else { within_a_turn(x) });
+    let ((sin_k, cos_k), (sin_u, cos_u)) = ((sine_of_steps(k), sine_of_steps(k.wrapping_add(64))), small_sin_cos(u));
+    let sin = sin_k.times(cos_u).plus(cos_k.times(sin_u)).value();
+    let cos = cos_k.times(cos_u).plus(sin_k.times(sin_u).negated()).value();
+    (if x.abs() < TINY { x } else { sin }, cos)
+}
+
+#[inline]
+pub fn sin(x: f64) -> f64 {
+    sin_cos(x).0
+}
+
+pub fn tan(x: f64) -> f64 {
+    let (sin, cos) = sin_cos(x);
+    sin / cos
+}
+
+/// NaN for a NaN or an infinite x. Apart, because the call slows sin_cos down where it is written into it.
+#[cold]
+#[inline(never)]
+fn within_a_turn(x: f64) -> f64 {
+    x % (2.0 * PI)
+}
+
+/// x as k * pi/128 + u, |u| <= pi/256: k (its low bits, from the end of the sum with SHIFT) and u.
+#[inline]
+fn steps(x: f64) -> (usize, Pair) {
+    /// pi/128 as the sum of three numbers
+    const STEP: [f64; 3] = [0.02454369260617026, 9.567553118338697e-19, -2.3396639138424529e-35];
+    /// adding it rounds to a whole number
+    const SHIFT: f64 = 1.5 * (1u64 << 52) as f64;
+    let shifted = x * (128.0 / PI) + SHIFT;
+    let minus_k = SHIFT - shifted;
+    // the first difference is exact; it can be smaller than what the second part of the step takes away
+    let second = Pair::product(minus_k, STEP[1]);
+    let u = Pair::sum_any(minus_k.mul_add(STEP[0], x), second.hi);
+    (shifted.to_bits() as usize, pair(u.hi, u.lo + minus_k.mul_add(STEP[2], second.lo)))
+}
+
+/// sin(k pi/128), from the first quarter of the turn.
+#[inline]
+fn sine_of_steps(k: usize) -> Pair {
+    let (half, i) = (k & 128, k & 127);
+    let sine = SIN[if i > 64 { 128 - i } else { i }];
+    if half == 0 { sine } else { sine.negated() }
+}
+
+/// The sine and cosine of u, |u| <= pi/256: u - u^3/6 + u^5/120 - u^7/5040 and
+/// 1 - u^2/2 + u^4/24 - u^6/720 + u^8/40320.
+#[inline]
+fn small_sin_cos(u: Pair) -> (Pair, Pair) {
+    let square = u.hi * u.hi;
+    let cubic = square.mul_add(square.mul_add(-1.0 / 5040.0, 1.0 / 120.0), -1.0 / 6.0);
+    let slope = square.mul_add(square.mul_add(1.0 / 24.0, -0.5), 1.0);
+    let sin = Pair::sum(u.hi, (square * u.hi).mul_add(cubic, u.lo * slope));
+
+    let half = -0.5 * u.hi;
+    let hi = u.hi.mul_add(half, 1.0);
+    let lo = u.hi.mul_add(half, 1.0 - hi);
+    let quartic = square.mul_add(square.mul_add(1.0 / 40320.0, -1.0 / 720.0), 1.0 / 24.0);
+    let slope = square.mul_add(1.0 / 6.0, -1.0);
+    (sin, Pair::sum(hi, (square * square).mul_add(quartic, (u.hi * u.lo).mul_add(slope, lo))))
+}
+
+// ---------------------------------------------------------------- atan2, acos
+
+const HALF_PI: Pair = pair(1.5707963267948966, 6.123233995736766e-17);
+const WHOLE_PI: Pair = pair(3.141592653589793, 1.2246467991473532e-16);
+
+/// The angle of the point (x, y), from -pi to pi: that of the smaller coordinate over the larger, counted from the axis
+/// the point is near.
+pub fn atan2(y: f64, x: f64) -> f64 {
+    if x.is_nan() || y.is_nan() {
+        return f64::NAN;
+    }
+    let (steep, left) = (y.abs() > x.abs(), x.is_sign_negative());
+    let (small, large) = if steep { (x.abs(), y.abs()) } else { (y.abs(), x.abs()) };
+    let angle = if large == 0.0 {
+        pair(0.0, 0.0)
+    } else if small.is_infinite() {
+        ATAN[64]
+    } else {
+        atan_of_ratio(small, large)
+    };
+    let axis = if steep { HALF_PI } else if left { WHOLE_PI } else { pair(0.0, 0.0) };
+    let angle = axis.plus(if steep != left { angle.negated() } else { angle }).value();
+    if y.is_sign_negative() { -angle } else { angle }
+}
+
+pub fn acos(x: f64) -> f64 {
+    atan2(((1.0 - x) * (1.0 + x)).sqrt(), x)
+}
+
+/// The arctangent of n/d, 0 <= n <= d: with k/64 the nearest to n/d,
+/// atan(n/d) = atan(k/64) + atan((n - d k/64) / (d + n k/64)).
+fn atan_of_ratio(n: f64, d: f64) -> Pair {
+    /// 2^600, which takes numbers whose products are too large or too small for an f64 back to the middle
+    const FAR_SCALE: f64 = f64::from_bits((1023 + 600) << 52);
+    if n < d / (1u64 << 54) as f64 {
+        return pair(n / d, 0.0);
+    }
+    let scale = if d > 1e150 { 1.0 / FAR_SCALE } else if d < 1e-150 { FAR_SCALE } else { 1.0 };
+    let (n, d) = (n * scale, d * scale);
+    let k = (64.0 * n / d).round_ties_even();
+    let (nk, dk) = (Pair::product(n, k / 64.0), Pair::product(d, k / 64.0));
+    let below = Pair::sum(d, nk.hi);
+    let rest = Pair::sum(n - dk.hi, -dk.lo).over(pair(below.hi, below.lo + nk.lo));
+    ATAN[k as usize].plus(small_atan(rest))
+}
+
+/// The arctangent of u, |u| <= 1/128: u - u^3/3 + u^5/5 - u^7/7 + u^9/9.
+fn small_atan(u: Pair) -> Pair {
+    let square = u.hi * u.hi;
+    let fourth = square * square;
+    let cubic = fourth.mul_add(square.mul_add(1.0 / 9.0, -1.0 / 7.0), square.mul_add(1.0 / 5.0, -1.0 / 3.0));
+    pair(u.hi, (square * u.hi).mul_add(cubic, (fourth - square).mul_add(u.lo, u.lo)))
+}
+
+// ---------------------------------------------------------------- power, radians
+
+/// x to the n-th, by squaring.
+#[inline]
+pub fn power(x: f64, n: u32) -> f64 {
+    if n == 0 {
+        return 1.0;
+    }
+    let half = power(x * x, n / 2);
+    if n % 2 == 1 { half * x } else { half }
+}
+
+/// Degrees to radians.
+pub fn to_radians(degrees: f64) -> f64 {
+    degrees * (PI / 180.0)
+}
+
+// ---------------------------------------------------------------- min / max
+// Not f64::min / f64::max, which drop a NaN. Of two equal values the second is the result, so of -0 and +0 too: no
+// caller can meet that tie where the sign matters. A test for it made the box test 3 to 13 % slower
+// (docs/engine-choices.md, "Exact hits").
+
+/// The int32 range.
+pub const INT_MAX: i64 = i32::MAX as i64;
+pub const INT_MIN: i64 = i32::MIN as i64;
+
+/// x within [0, 1], never -0.
+pub fn clamp01(x: f64) -> f64 {
+    min(max(x, 0.0), 1.0)
+}
+
+/// The smaller of a and b, NaN if either is; b when they are equal.
+pub fn min(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() { f64::NAN } else if a < b { a } else { b }
+}
+
+/// The larger of a and b, NaN if either is; b when they are equal.
+pub fn max(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() { f64::NAN } else if a > b { a } else { b }
+}
+
+// ---------------------------------------------------------------- tables
+
+/// sin(k pi/128).
+const SIN: [Pair; 65] = [
+    pair(0.0, 0.0), pair(0.024541228522912288, -9.186849012577878e-20),
+    pair(0.049067674327418015, -6.79610372051828e-19), pair(0.07356456359966743, -2.7784941506273593e-18),
+    pair(0.0980171403295606, -1.634582362244256e-18), pair(0.1224106751992162, 2.8354501489965335e-18),
+    pair(0.14673047445536175, 3.726947147046568e-18), pair(0.17096188876030122, 9.19199801817591e-18),
+    pair(0.19509032201612828, -7.991079068461731e-18), pair(0.2191012401568698, -3.6513812299150776e-19),
+    pair(0.2429801799032639, -8.751431529719663e-18), pair(0.26671275747489837, 2.0941222578826688e-17),
+    pair(0.2902846772544624, -1.892797870777425e-17), pair(0.31368174039889146, 1.4560447299968912e-17),
+    pair(0.33688985339222005, -4.200094003347509e-19), pair(0.35989503653498817, -1.7601687123839282e-17),
+    pair(0.3826834323650898, -1.0050772696461588e-17), pair(0.40524131400498986, 9.911140194289988e-18),
+    pair(0.4275550934302821, 9.411189816295473e-18), pair(0.4496113296546066, 4.883192423203524e-18),
+    pair(0.47139673682599764, 6.516678136069013e-18), pair(0.49289819222978404, -1.0257831676562186e-18),
+    pair(0.5141027441932218, -4.5712707523615624e-17), pair(0.5349976198870973, -5.3683132708358134e-17),
+    pair(0.5555702330196022, 4.709410940561677e-17), pair(0.5758081914178453, -3.7909495458942734e-17),
+    pair(0.5956993044924334, -1.3438641936579467e-17), pair(0.6152315905806268, 2.623141776726695e-17),
+    pair(0.6343932841636455, 1.0420901929280035e-17), pair(0.6531728429537768, 8.569564206002624e-18),
+    pair(0.6715589548470184, -4.048903774929669e-17), pair(0.6895405447370669, -1.588932329480679e-17),
+    pair(0.7071067811865476, -4.833646656726457e-17), pair(0.7242470829514669, 2.9198471334403004e-17),
+    pair(0.7409511253549591, -1.4708616952297345e-17), pair(0.7572088465064846, -1.9909098777335502e-17),
+    pair(0.773010453362737, -3.256590703364977e-17), pair(0.7883464276266062, 3.439699315405971e-17),
+    pair(0.8032075314806449, -3.306060980481491e-17), pair(0.8175848131515837, -1.4883149812426772e-17),
+    pair(0.8314696123025452, 1.4073856984728024e-18), pair(0.8448535652497071, -4.363136029687964e-17),
+    pair(0.8577286100002721, -4.818344793633662e-17), pair(0.8700869911087115, -4.188851086854997e-17),
+    pair(0.881921264348355, -1.9843248405890562e-17), pair(0.8932243011955153, -4.116123915190891e-18),
+    pair(0.9039892931234433, -6.609754468748431e-18), pair(0.9142097557035307, -3.631618252781442e-17),
+    pair(0.9238795325112867, 1.7645047084336677e-17), pair(0.9329927988347388, 4.2041415555384355e-17),
+    pair(0.9415440651830208, -2.789637954769834e-17), pair(0.9495281805930367, -7.55441519280433e-18),
+    pair(0.9569403357322088, 4.05538698618757e-17), pair(0.9637760657954398, 2.646395056122003e-17),
+    pair(0.970031253194544, 1.8365300348428844e-17), pair(0.9757021300385286, -2.5572556081259686e-17),
+    pair(0.9807852804032304, 1.8546939997825006e-17), pair(0.9852776423889412, 2.3155637027900207e-17),
+    pair(0.989176509964781, -4.098730993704711e-17), pair(0.99247953459871, 3.1093055095428906e-17),
+    pair(0.9951847266721969, -4.248691367830441e-17), pair(0.9972904566786902, 9.164769537110173e-18),
+    pair(0.9987954562051724, -1.2291693337075465e-17), pair(0.9996988186962042, -2.985148640379975e-17), pair(1.0, 0.0),
+];
+
+/// atan(k/64).
+const ATAN: [Pair; 65] = [
+    pair(0.0, 0.0), pair(0.015623728620476831, -4.913600136566304e-19),
+    pair(0.031239833430268277, -1.188442711587748e-18), pair(0.046840712915969654, -1.655677442254952e-19),
+    pair(0.06241880999595735, -1.5490756308295046e-18), pair(0.0779666338315423, 5.804551873143357e-18),
+    pair(0.09347678115858947, -6.2844725995420954e-18), pair(0.10894195698986579, 6.8267122072409585e-18),
+    pair(0.12435499454676144, -3.1253241424539383e-18), pair(0.13970887428916365, -2.9579864247315813e-18),
+    pair(0.15499674192394097, 9.585415594114324e-18), pair(0.1702119252854744, -3.541164079802125e-18),
+    pair(0.18534794999569476, 4.180692268843079e-18), pair(0.2003985538258785, 3.1399542871844493e-18),
+    pair(0.21535769969773805, 4.738160130078733e-19), pair(0.23021958727684372, 1.2313404529142703e-17),
+    pair(0.24497866312686414, 1.0698755618734451e-17), pair(0.2596296294082575, 1.9238754924615304e-17),
+    pair(0.2741674511196588, 8.261353575163773e-18), pair(0.2885873618940774, -1.428369957377257e-17),
+    pair(0.3028848683749714, -1.1010827903001369e-17), pair(0.31705575320914703, -1.893928924292642e-17),
+    pair(0.3310960767041321, -7.952610375793799e-18), pair(0.34500217720710513, -2.2938804755578304e-17),
+    pair(0.35877067027057225, -2.4623815582638635e-17), pair(0.3723984466767542, 1.9612311504845653e-17),
+    pair(0.38588266939807375, 2.378822732491941e-17), pair(0.39922076957525254, 2.246598105617042e-17),
+    pair(0.4124104415973873, -1.587652227770689e-17), pair(0.42544963737004227, 2.3315530741892885e-17),
+    pair(0.43833655985795783, -2.494277030626541e-17), pair(0.4510696559885235, -2.2703795229420475e-17),
+    pair(0.4636476090008061, 2.2698777452961687e-17), pair(0.4760693303227612, 1.4654487332256713e-17),
+    pair(0.48833395105640554, -1.1373236189329585e-17), pair(0.5004408131472942, -4.7181675085518756e-17),
+    pair(0.5123894603107377, -2.5462781472855804e-17), pair(0.5241796287829132, 5.520094119641666e-18),
+    pair(0.5358112379604637, -4.0637956834825575e-18), pair(0.5472843809874369, 4.923709671396255e-17),
+    pair(0.5585993153435624, -5.4556305485916264e-18), pair(0.5697564534829784, 1.2255062085054184e-17),
+    pair(0.5807563535676704, -1.441464378193067e-17), pair(0.5915997103351114, 4.920495453686772e-17),
+    pair(0.6022873461349642, 2.950430737228402e-17), pair(0.6128202021652414, -3.1552061848586226e-17),
+    pair(0.6231993299340659, 2.672403885140095e-17), pair(0.6334258829691446, -2.7290767436015276e-17),
+    pair(0.6435011087932844, 1.5834785051444286e-17), pair(0.6534263411807619, 3.5800634857340095e-17),
+    pair(0.6632029927060933, -3.076054864429649e-17), pair(0.6728325475937632, -1.899315009714705e-17),
+    pair(0.6823165548747481, 6.943223671560008e-18), pair(0.6916566218531999, -8.117151192285796e-18),
+    pair(0.7008544078844502, -1.987626234335816e-17), pair(0.7099116184635249, -4.597166450584887e-17),
+    pair(0.7188299996216245, -2.1478388444456983e-17), pair(0.7276113326265107, 2.569325697391839e-18),
+    pair(0.7362574289814281, 3.473937648299457e-17), pair(0.7447701257160751, 3.708315849135547e-17),
+    pair(0.7531512809621944, -2.4256934659182068e-17), pair(0.7614027698055784, 9.850030332752822e-18),
+    pair(0.7695264804056583, -3.704991905602721e-17), pair(0.7775243103733478, -2.6676490951944502e-17),
+    pair(0.7853981633974483, 3.061616997868383e-17),
+];

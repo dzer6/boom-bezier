@@ -1,0 +1,86 @@
+//! Four numbers and four vectors at once. Every lane rounds like the same steps on single numbers, so a test of four
+//! boxes gives the bits of four tests.
+
+use crate::math::ray::Ray;
+use crate::math::vec3::V3;
+use std::ops::{Add, Mul, Sub};
+use std::simd::Simd;
+
+pub type F64x4 = Simd<f64, 4>;
+
+#[derive(Clone, Copy)]
+pub struct V3x4 {
+    pub x: F64x4,
+    pub y: F64x4,
+    pub z: F64x4,
+}
+
+impl V3x4 {
+    pub fn of(v: [V3; 4]) -> V3x4 {
+        V3x4 { x: F64x4::from_array(v.map(|v| v.x)), y: F64x4::from_array(v.map(|v| v.y)), z: F64x4::from_array(v.map(|v| v.z)) }
+    }
+
+    pub fn splat(v: V3) -> V3x4 {
+        V3x4 { x: F64x4::splat(v.x), y: F64x4::splat(v.y), z: F64x4::splat(v.z) }
+    }
+
+    /// The sum of the four vectors, each times its weight.
+    pub fn weighted(self, weights: [f64; 4]) -> V3 {
+        let sum = |x: F64x4| {
+            let [a, b, c, d] = (x * F64x4::from_array(weights)).to_array();
+            (a + b) + (c + d)
+        };
+        V3 { x: sum(self.x), y: sum(self.y), z: sum(self.z) }
+    }
+}
+
+impl Add for V3x4 {
+    type Output = V3x4;
+    fn add(self, o: V3x4) -> V3x4 {
+        V3x4 { x: self.x + o.x, y: self.y + o.y, z: self.z + o.z }
+    }
+}
+
+impl Mul<f64> for V3x4 {
+    type Output = V3x4;
+    fn mul(self, k: f64) -> V3x4 {
+        let k = F64x4::splat(k);
+        V3x4 { x: self.x * k, y: self.y * k, z: self.z * k }
+    }
+}
+
+impl Sub for V3x4 {
+    type Output = V3x4;
+    fn sub(self, o: V3x4) -> V3x4 {
+        V3x4 { x: self.x - o.x, y: self.y - o.y, z: self.z - o.z }
+    }
+}
+
+/// What a box test needs of a ray, in all four lanes.
+pub struct RayX4 {
+    pub origin: V3x4,
+    pub inv_dir: V3x4,
+}
+
+impl RayX4 {
+    pub fn new(ray: &Ray) -> RayX4 {
+        RayX4 { origin: V3x4::splat(ray.origin), inv_dir: V3x4::splat(ray.inv_dir) }
+    }
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+
+    /// Rays from and along a grid: some start on a face, some run parallel to one, or in it.
+    pub fn rays() -> Vec<Ray> {
+        let grid = |steps: [f64; 4]| (0..64).map(move |k: usize| V3 { x: steps[k % 4], y: steps[k / 4 % 4], z: steps[k / 16] });
+        let mut rays = Vec::new();
+        for origin in grid([-2.0, -1.0, 0.3, 1.0]) {
+            for dir in grid([-1.0, -0.0, 0.0, 0.6]) {
+                rays.push(Ray::new(origin, dir));
+            }
+        }
+        rays
+    }
+}

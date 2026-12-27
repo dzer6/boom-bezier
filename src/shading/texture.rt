@@ -1,0 +1,164 @@
+//! Colour that varies over a surface: checkers, marble and pictures, and the point of an object
+//! they are evaluated at. The order of the operations is part of the result: binary64, no FMA.
+
+use crate::math::libm::{self, clamp01, max, min};
+use crate::math::placement::ObjectSpace;
+use crate::math::sphere::Sphere;
+use crate::math::vec3::V3;
+use crate::shading::image::TexImage;
+use crate::shading::perlin::{Perlin, TURB_DEPTH};
+
+const PI: f64 = core::f64::consts::PI;
+
+/// Where a texture or bump is evaluated: at the object point (sphere p - centre, body before it was scaled, turned and moved) or the world point.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Mapping {
+    Object,
+    World,
+}
+
+/// The plane n . p + d = 0.
+#[derive(Clone, Copy)]
+pub struct Plane {
+    pub n: V3,
+    pub d: f64,
+}
+
+impl Plane {
+    fn at(&self, p: V3) -> f64 {
+        self.n.dot(p) + self.d
+    }
+}
+
+/// One variant per kind, each with only the fields it reads.
+#[derive(Clone)]
+pub enum Texture {
+    /// 3D checker of cell `size` in `mapping` space
+    Checker { size: f64, second: V3, mapping: Mapping },
+    /// (u, v) checker with `cells` cells per unit
+    UvChecker { cells: f64, second: V3 },
+    Marble { scale: f64, mapping: Mapping },
+    /// Object: sphere / cylinder (u, v) tiled `tiles` times; World: (x, z) tiles of side `tiles`
+    Image { image: TexImage, tiles: f64, mapping: Mapping },
+    /// u and v are the signed distances from two planes
+    Planar { image: TexImage, s: Plane, t: Plane },
+}
+
+impl Texture {
+    pub fn checker(size: f64, second: V3, mapping: Mapping) -> Texture {
+        Texture::Checker { size, second, mapping }
+    }
+    pub fn uv_checker(cells: f64, second: V3) -> Texture {
+        Texture::UvChecker { cells, second }
+    }
+    pub fn marble(scale: f64, mapping: Mapping) -> Texture {
+        Texture::Marble { scale, mapping }
+    }
+    pub fn image(image: TexImage, tiles: f64) -> Texture {
+        Texture::Image { image, tiles, mapping: Mapping::Object }
+    }
+    pub fn image_world(image: TexImage, size: f64) -> Texture {
+        Texture::Image { image, tiles: size, mapping: Mapping::World }
+    }
+
+    /// Image and planar textures carry their colour in the picture (overrides::apply whitens their base).
+    pub fn is_picture(&self) -> bool {
+        matches!(self, Texture::Image { .. } | Texture::Planar { .. })
+    }
+}
+
+/// The object a texture is evaluated in: a sphere, or the space of a body.
+#[derive(Clone, Copy)]
+pub enum ObjectFrame {
+    Sphere(Sphere),
+    Body(ObjectSpace),
+}
+
+/// The hit as the shading code reads it: world point, patch (u, v) (bodies), and the object's frame.
+pub struct HitPoint {
+    pub p: V3,
+    pub u: f64,
+    pub v: f64,
+    pub frame: ObjectFrame,
+}
+
+impl HitPoint {
+    /// The object-space point: sphere p - centre, body its `ObjectSpace`.
+    pub fn object_point(&self) -> V3 {
+        match self.frame {
+            ObjectFrame::Sphere(sphere) => self.p - sphere.center,
+            ObjectFrame::Body(space) => space.local_point(self.p),
+        }
+    }
+
+    /// A direction of object space in the world.
+    pub fn to_world(&self, v: V3) -> V3 {
+        match self.frame {
+            ObjectFrame::Sphere(_) => v,
+            ObjectFrame::Body(space) => space.turned(v),
+        }
+    }
+
+    pub fn is_sphere(&self) -> bool {
+        matches!(self.frame, ObjectFrame::Sphere(_))
+    }
+
+    /// (u, v) of a sphere hit; None for a body.
+    fn sphere_uv(&self) -> Option<(f64, f64)> {
+        match self.frame {
+            ObjectFrame::Sphere(sphere) => Some(sphere_uv(sphere.normal(self.p))),
+            ObjectFrame::Body(_) => None,
+        }
+    }
+}
+
+/// (u, v) of an outward unit normal of a sphere.
+pub fn sphere_uv(n: V3) -> (f64, f64) {
+    let theta = libm::acos(max(-1.0, min(1.0, -n.y)));
+    let phi = libm::atan2(-n.z, n.x) + PI;
+    (phi / (2.0 * PI), theta / PI)
+}
+
+/// (u, v) of an object point on the unit cylinder about y: angle about y, height from y = -1 to 1 (clamped).
+pub fn cylinder_uv(q: V3) -> (f64, f64) {
+    ((libm::atan2(-q.z, q.x) + PI) / (2.0 * PI), clamp01((q.y + 1.0) * 0.5))
+}
+
+fn fract(x: f64) -> f64 {
+    x - x.floor()
+}
+
+/// The colour at the hit, on a material of base colour `base` (glass has none).
+pub fn albedo(perlin: &Perlin, t: &Texture, base: V3, h: &HitPoint) -> V3 {
+    let at = |m: Mapping| match m { Mapping::Object => h.object_point(), Mapping::World => h.p };
+    let checker = |sum: f64, second: V3| if (sum as i64) & 1 != 0 { second } else { base };
+    match t {
+        Texture::Checker { size, second, mapping } => {
+            let c = (at(*mapping) * (1.0 / *size)).map(f64::floor);
+            checker(c.x + c.y + c.z, *second)
+        }
+        Texture::UvChecker { cells, second } => {
+            let (u, v) = h.sphere_uv().unwrap_or((h.u, h.v));
+            checker((u * *cells).floor() + (v * *cells).floor(), *second)
+        }
+        Texture::Marble { scale, mapping } => {
+            let q = at(*mapping);
+            base * (0.5 * (1.0 + libm::sin(*scale * q.z + 10.0 * perlin.turb(q, TURB_DEPTH))))
+        }
+        Texture::Planar { image, s, t } => {
+            base * image.colour(fract(s.at(h.p)), 1.0 - fract(t.at(h.p)), true)
+        }
+        Texture::Image { image, tiles, mapping } => base * picture(image, *tiles, *mapping, at(*mapping), h),
+    }
+}
+
+/// A picture's colour at the hit: world (x, z) tiles, or the sphere / cylinder (u, v), tiled.
+fn picture(image: &TexImage, scale: f64, mapping: Mapping, q: V3, h: &HitPoint) -> V3 {
+    match mapping {
+        Mapping::World => image.colour(fract(q.x / scale), fract(q.z / scale), true),
+        Mapping::Object => {
+            let (u, v) = h.sphere_uv().unwrap_or_else(|| cylinder_uv(q));
+            if scale != 1.0 { image.colour(fract(u * scale), fract(v * scale), true) } else { image.colour(u, v, false) }
+        }
+    }
+}

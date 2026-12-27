@@ -1,0 +1,83 @@
+//! --texture, --bump and --emissive: new looks for some objects of the built scene (the --help text says how).
+//! Textures first, then bumps, then emissives, each in command-line order.
+
+use crate::io::text::say;
+use crate::math::vec3::V3;
+use crate::scene::world::{Scene, Shape};
+use crate::shading::bump::Bump;
+use crate::shading::material::{MatKind, Material};
+use crate::shading::texture::Texture;
+use std::sync::Arc;
+
+/// The objects of the scene that an override changes.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Target { Floor, Spheres, Teapots, Cups, Bodies, All }
+
+pub const TARGETS: [(&str, Target); 6] = [("floor", Target::Floor), ("spheres", Target::Spheres), ("teapots", Target::Teapots),
+    ("cups", Target::Cups), ("bodies", Target::Bodies), ("all", Target::All)];
+
+/// The models of --texture teapots and cups: the first two that a scene places. (Objects of one :model with the same
+/// :rotate are one model here, with another :rotate another; a :deform or an uneven :scale makes a model of its own.)
+const TEAPOT_MODEL: usize = 0;
+const CUP_MODEL: usize = 1;
+
+/// A sphere at least this large is the floor.
+const FLOOR_RADIUS: f64 = 100.0;
+
+impl Target {
+    fn covers(self, shape: &Shape) -> bool {
+        match (self, *shape) {
+            (Target::All, _) | (Target::Bodies, Shape::Body(_)) => true,
+            (Target::Floor, Shape::Sphere(sphere)) => sphere.radius >= FLOOR_RADIUS,
+            (Target::Spheres, Shape::Sphere(sphere)) => sphere.radius < FLOOR_RADIUS,
+            (Target::Teapots, Shape::Body(body)) => body.forest == TEAPOT_MODEL,
+            (Target::Cups, Shape::Body(body)) => body.forest == CUP_MODEL,
+            _ => false,
+        }
+    }
+}
+
+/// One TARGET=SPEC: what SPEC describes, for the objects of TARGET, and the words themselves for the log.
+pub struct Targeted<T> {
+    pub target: Target,
+    pub target_word: String,
+    pub spec: String,
+    pub value: T,
+}
+
+/// Applies the overrides, with one line on stdout for each.
+pub fn apply(scene: &mut Scene, textures: &[Targeted<Arc<Texture>>], bumps: &[Targeted<Arc<Bump>>], emissives: &[Targeted<V3>]) {
+    let not_glass = |material: &Material| !matches!(material.kind, MatKind::Dielectric { .. });
+    for texture in textures {
+        change(scene, "texture", texture, not_glass, |material| {
+            // a picture brings its own colours
+            if texture.value.is_picture() && material.kind != MatKind::Emissive {
+                material.albedo = V3::ONE;
+            }
+            material.texture = Some(texture.value.clone());
+        });
+    }
+    for bump in bumps {
+        change(scene, "bump", bump, not_glass, |material| material.bump = Some(bump.value.clone()));
+    }
+    for light in emissives {
+        change(scene, "emissive", light, |_| true, |material| {
+            material.kind = MatKind::Emissive;
+            material.albedo = light.value;
+        });
+    }
+}
+
+/// Edits the material of every object of the target that passes `accepts`. Objects can share a material, which is
+/// then edited again to the same result.
+fn change<T>(scene: &mut Scene, what: &str, to: &Targeted<T>, accepts: impl Fn(&Material) -> bool, edit: impl Fn(&mut Material)) {
+    let mut changed = 0;
+    for object in scene.objects.iter().filter(|object| to.target.covers(&object.shape)) {
+        let material = &mut scene.materials[object.material];
+        if accepts(material) {
+            edit(material);
+            changed += 1;
+        }
+    }
+    say(&format!("{} {}: {} -> {} objects", what, to.target_word, to.spec, changed));
+}

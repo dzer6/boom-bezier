@@ -1,0 +1,5 @@
+; The camera, sky and :render of shapes.scene.edn. It has no :objects, so alone it is an error.
+{:camera {:from [0 1.2 0] :at [0 1.5746 -0.9272] :up [0 1 0] :vfov 73.74}
+ :sky {:horizon [0.59 0.008 0.0] :zenith [0.58 0.10 0.0] :intensity 1.5}
+ :render {:width 300 :height 225 :samples 16 :max-bounces 8}
+ :patches-only true}

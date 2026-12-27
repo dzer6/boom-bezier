@@ -1,0 +1,101 @@
+//! Perlin noise and turbulence. The order of the operations is part of the result: binary64, no FMA.
+
+use crate::math::rng::Stream;
+use crate::math::vec3::{v3, V3};
+
+pub const TURB_DEPTH: i32 = 7;
+const DEFAULT_SEED: u32 = 0x5EED_7E57;
+
+/// `perm`: 3 x 256 numbers; `ranvec`: 256 unit vectors.
+pub struct Perlin {
+    pub perm: Vec<i32>,
+    pub ranvec: Vec<V3>,
+}
+
+impl Perlin {
+    /// The tables of every render: seed 0x5EED7E57.
+    pub fn default_tables() -> Perlin {
+        Perlin::new(DEFAULT_SEED)
+    }
+
+    pub fn new(state0: u32) -> Perlin {
+        let mut s = Stream::new(state0);
+        let mut ranvec: Vec<V3> = Vec::new();
+        for _ in 0..256 {
+            // a random direction: three uniforms in [-1, 1), redrawn while the vector is (nearly) zero
+            let v = loop {
+                let mut one = || 2.0 * s.next_double() - 1.0;
+                let v = v3(one(), one(), one());
+                if !(v.dot(v) < 1e-12) {
+                    break v;
+                }
+            };
+            ranvec.push(v.unit());
+        }
+        // three Fisher-Yates shuffled identity rows
+        let mut perm: Vec<i32> = Vec::new();
+        for _ in 0..3 {
+            let mut row: Vec<i32> = (0..256).collect();
+            for i in (1..256).rev() {
+                let j = (s.next_double() * ((i + 1) as f64)) as i32 as usize;
+                row.swap(i, j);
+            }
+            perm.extend(row);
+        }
+        Perlin { perm, ranvec }
+    }
+
+    /// Trilinear blend of the 8 lattice gradients, summed in the loop order (di, dj, dk).
+    /// Kept as while loops and never inlined: as `for` loops, or inlined into `turb` and the bump gradient, the body
+    /// is translated wrongly by Rosetta 2 at -O3 (the binary is right under qemu-x86_64); see
+    /// docs/rosetta.md.
+    #[inline(never)]
+    pub fn noise(&self, p: V3) -> f64 {
+        let i = p.x.floor() as i32;
+        let j = p.y.floor() as i32;
+        let k = p.z.floor() as i32;
+        let u = p.x - (i as f64);
+        let v = p.y - (j as f64);
+        let w = p.z - (k as f64);
+        let smooth = |t: f64| t * t * (3.0 - 2.0 * t);
+        let (uu, vv, ww) = (smooth(u), smooth(v), smooth(w));
+        let uu1 = 1.0 - uu;
+        let vv1 = 1.0 - vv;
+        let ww1 = 1.0 - ww;
+        let mut accum = 0.0;
+        let mut di = 0;
+        while di < 2 {
+            let mut dj = 0;
+            while dj < 2 {
+                let mut dk = 0;
+                while dk < 2 {
+                    let hash = self.perm[(i.wrapping_add(di) & 255) as usize]
+                        ^ self.perm[256 + (j.wrapping_add(dj) & 255) as usize]
+                        ^ self.perm[512 + (k.wrapping_add(dk) & 255) as usize];
+                    let corner = v3(di as f64, dj as f64, dk as f64);
+                    let dot = self.ranvec[hash as usize].dot(v3(u, v, w) - corner);
+                    let weight = ((di as f64) * uu + ((1 - di) as f64) * uu1)
+                        * ((dj as f64) * vv + ((1 - dj) as f64) * vv1)
+                        * ((dk as f64) * ww + ((1 - dk) as f64) * ww1);
+                    accum += weight * dot;
+                    dk += 1;
+                }
+                dj += 1;
+            }
+            di += 1;
+        }
+        accum
+    }
+
+    pub fn turb(&self, p: V3, depth: i32) -> f64 {
+        let mut p = p;
+        let mut accum = 0.0;
+        let mut weight = 1.0;
+        for _ in 0..depth {
+            accum += weight * self.noise(p);
+            p = p * 2.0;
+            weight *= 0.5;
+        }
+        accum.abs()
+    }
+}

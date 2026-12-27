@@ -1,0 +1,27 @@
+;; "The One Who Looks Back": a file of six porcelain teapots, and one of bumped copper that turns to a glass teacup, a
+;; silver teaspoon between them. Meant for 2:1.
+{:camera {:from [0 2.4 11] :at [-0.6 0.5 -3] :vfov 20 :aperture 0.16 :focus 10.4}
+ :models {:teapot {:bpt "../models/teapotrim.bpt" :transform :teapot}
+          :teacup {:bpt "../models/teacup.bpt" :transform :teacup}
+          :teaspoon {:bpt "../models/teaspoon.bpt" :transform :teapot}}
+ :textures {:veins {:marble 1.2}}
+ :bumps {:hammered {:noise 3 :strength 0.06}}
+ :materials {:slate {:lambertian [0.42 0.44 0.5] :texture :veins}
+             :back-wall {:lambertian [0.05 0.06 0.08]}
+             :side-wall {:lambertian [0.02 0.02 0.02]}
+             :porcelain {:lambertian [0.9 0.88 0.84]}
+             :glass {:dielectric 1.5}
+             :copper {:metal [0.95 0.55 0.35] :fuzz 0.06 :bump :hammered}
+             :silver {:metal [0.92 0.92 0.92] :fuzz 0.02}}
+ :objects [{:sphere {:center [0 -1000 0] :radius 1000} :material :slate}
+           {:sphere {:center [0 0 -1016] :radius 1000} :material :back-wall}
+           {:sphere {:center [-1014 0 0] :radius 1000} :material :side-wall}
+           {:model :teapot :at [-0.98 0.529326 -2.32] :rotate [0 25.1 0] :scale 1 :material :porcelain}
+           {:model :teapot :at [0.04 0.529326 -4.4] :rotate [0 25.1 0] :scale 1 :material :porcelain}
+           {:model :teapot :at [0.96 0.529326 -6.5] :rotate [0 25.1 0] :scale 1 :material :porcelain}
+           {:model :teapot :at [1.75 0.529326 -8.67] :rotate [0 25.1 0] :scale 1 :material :porcelain}
+           {:model :teapot :at [2.39 0.529326 -10.89] :rotate [0 25.1 0] :scale 1 :material :porcelain}
+           {:model :teapot :at [2.93 0.529326 -13.13] :rotate [0 25.1 0] :scale 1 :material :porcelain}
+           {:model :teacup :at [1 0.153848 2.5] :rotate [0 -155 0] :scale 0.55 :material :glass}
+           {:model :teapot :at [-2 0.529326 0.5] :rotate [0 -78.6901 0] :scale 1 :material :copper}
+           {:model :teaspoon :at [-0.4 0.115806 1.7] :rotate [0 -168.69 0] :scale 0.6 :material :silver}]}

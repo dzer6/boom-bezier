@@ -1,0 +1,51 @@
+//! `Placement`: a model moved and scaled into the world. `ObjectSpace`: the space an object was made in.
+
+use crate::math::aabb::Aabb;
+use crate::math::libm::{max, min};
+use crate::math::ray::Ray;
+use crate::math::vec3::V3;
+
+/// Where a copy of a model sits: world = local * scale + center.
+#[derive(Clone, Copy)]
+pub struct Placement {
+    pub center: V3,
+    pub scale: f64,
+}
+
+impl Placement {
+    /// The world box of a local box.
+    pub fn world_box(&self, b: &Aabb) -> Aabb {
+        let (p, q) = (self.scale * b.min + self.center, self.scale * b.max + self.center);
+        Aabb { min: p.zip(q, min), max: p.zip(q, max) }
+    }
+
+    /// The world ray in local coordinates; it keeps its t.
+    pub fn local_ray(&self, ray: &Ray) -> Ray {
+        let inv = 1.0 / self.scale;
+        Ray::new((ray.origin - self.center) * inv, ray.dir * inv)
+    }
+}
+
+/// The space an object's patterns live in, before the object was scaled, turned and moved: world = turn(local * scale)
+/// + center.
+#[derive(Clone, Copy)]
+pub struct ObjectSpace {
+    pub center: V3,
+    pub scale: V3,
+    /// where the turn takes the x, y and z axes
+    pub axes: [V3; 3],
+}
+
+impl ObjectSpace {
+    /// A world point in local coordinates (0 on an axis scaled to nothing).
+    pub fn local_point(&self, p: V3) -> V3 {
+        let from = p - self.center;
+        V3::from(self.axes.map(|axis| from.dot(axis))).zip(self.scale, |a, scale| if scale == 0.0 { 0.0 } else { a / scale })
+    }
+
+    /// A local direction, turned with the object (not scaled).
+    pub fn turned(&self, v: V3) -> V3 {
+        let [x, y, z] = self.axes;
+        x * v.x + y * v.y + z * v.z
+    }
+}

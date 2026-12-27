@@ -1,0 +1,17 @@
+boom-bezier
+Copyright 2026 Andrew Panfilov
+
+This product includes software developed as part of the LLVM Project (https://llvm.org), under the Apache License v2.0 with
+LLVM Exceptions: src/math/libm.rt follows parts of LLVM's libc and was rewritten for this program. See src/math/LICENSE-LLVM.txt.
+
+The function `scramble` in src/math/rng.rt is the hash by Nathan Vegdahl
+(https://psychopath.io/post/2021_01_30_building_a_better_lk_hash), published in his library sobol_burley
+(https://github.com/cessen/sobol_burley) under MIT or Apache-2.0.
+
+The formulas of the lens camera and of the sphere are those of Peter Shirley, Trevor David Black and Steve Hollasch,
+"Ray Tracing in One Weekend" (https://raytracing.github.io, CC0). This program goes back to a version in Clojure, which extended
+the translation of that book by GenerateMe in clojure2d-examples (https://github.com/Clojure2D/clojure2d-examples); none of its
+files is included here.
+
+Models and textures have their own terms: models/LICENSES.md and models/textures/LICENSES.md. The teapot is the
+Utah Teapot, made by Martin Newell at the University of Utah.

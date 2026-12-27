@@ -1,0 +1,7 @@
+{:camera {:from [0 1.5 12] :at [0 0 0] :vfov 40}
+ :sky {:horizon [1 1 1] :zenith [0.5 0.7 1.0] :intensity 1.2}
+ :materials {:m {:lambertian [0.7 0.3 0.2]} :g {:metal [0.8 0.8 0.9] :fuzz 0.1}}
+ :patches-only true
+ :objects [
+{:shape :barrel :r 0.5 :h 1.5 :bulge 0.3 :at [-2.5 -0.8 0] :material :m} {:shape :column :base-r 0.6 :shaft-r 0.4 :cap-r 0.55 :h 2 :at [-1 -1 0] :material :g} {:shape :revolve :profile [[0.2 0] [0.8 0.3] [0.8 0.7] [0.3 1.5]] :at [0.5 -0.8 0] :material :m} {:shape :extrude :profile [[0 0] [1 0] [1 0] [1 0] [1 1] [1 1] [1 1] [0 1] [0 1] [0 1] [0 0] [0 0] [0 0]] :height 1.2 :at [1.5 -0.8 0] :material :g} {:shape :quad :points [[2.5 -1 0] [3.5 -1 0] [3.5 1 0] [2.5 1.1 0]] :material :m} {:shape :polygon :points [[-3.5 1 0] [-2.5 1 0] [-2.2 1.8 0] [-3 2.3 0] [-3.8 1.8 0]] :material :g}
+]}

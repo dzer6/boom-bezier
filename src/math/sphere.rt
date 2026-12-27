@@ -1,0 +1,43 @@
+//! `Sphere`: its hit, its normal and its box.
+
+use crate::math::aabb::Aabb;
+use crate::math::ray::Ray;
+use crate::math::vec3::V3;
+
+#[derive(Clone, Copy)]
+pub struct Sphere {
+    pub center: V3,
+    pub radius: f64,
+}
+
+impl Sphere {
+    /// The t of the near side, or of the far side when the near one is behind t_min (the ray starts inside); both ends
+    /// strict; a tangent ray misses.
+    pub fn hit(&self, ray: &Ray, t_min: f64, t_max: f64) -> Option<f64> {
+        let oc = ray.origin - self.center;
+        let a = ray.dir.dot(ray.dir);
+        let b = -oc.dot(ray.dir);
+        let c = oc.dot(oc) - self.radius * self.radius;
+        let disc = b * b - a * c;
+        if !(disc > 0.0) {
+            return None;
+        }
+        let half = disc.sqrt();
+        [(b - half) / a, (b + half) / a].into_iter().find(|&t| t > t_min).filter(|&t| t < t_max)
+    }
+
+    /// The other crossing of a ray that starts on the sphere (none when it leads outwards). `hit` cannot tell that well: it
+    /// subtracts two squares of the radius, and on a large sphere that rounds the start itself to a hit.
+    pub fn hit_from_it(&self, ray: &Ray) -> Option<f64> {
+        Some(2.0 * ray.nearest_t(self.center)).filter(|&t| t > 0.0)
+    }
+
+    pub fn bounds(&self) -> Aabb {
+        Aabb { min: self.center, max: self.center }.padded(self.radius)
+    }
+
+    /// The outward unit normal at the surface point p (times 1 / radius, not divided: the bits differ).
+    pub fn normal(&self, p: V3) -> V3 {
+        (p - self.center) * (1.0 / self.radius)
+    }
+}

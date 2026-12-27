@@ -1,0 +1,5 @@
+{:camera {:from [0 3 9] :at [0 0 0] :vfov 40}
+ :materials {:m {:lambertian [0.7 0.4 0.3]} :n {:metal [0.8 0.8 0.9] :fuzz 0.1}}
+ :models {:o {:obj "models/two2.obj"} :r {:rib "../../../models/t.rib"}}
+ :objects [{:model :o :at [-2.5 0 0] :scale 1.8 :material :m}
+           {:model :r :at [2.5 0 0] :scale 2.2 :material :n}]}

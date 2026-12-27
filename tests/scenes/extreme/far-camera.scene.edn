@@ -1,0 +1,5 @@
+;; a camera 1e8 model radii away
+{:camera {:from [0 3e7 1e8] :at [0 0 0] :vfov 1.4e-6}
+ :models {:t {:bpt "../../../models/teapotrim.bpt" :transform :teapot}}
+ :materials {:m {:lambertian [1 1 1]}}
+ :objects [{:model :t :material :m}]}

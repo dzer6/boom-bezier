@@ -1,0 +1,21 @@
+rb(2,2,2,.2) patches 26 hash 7712953548af3a65
+rb(2,2,2,0) patches 6 hash 9e57cec7340446e5
+rb(4,3,2,.5) patches 26 hash e38a00aa27731935
+rb(repo) patches 26 hash a49fe6679a1a130d
+bend30 patches 26 hash fdc1238870e65935
+twist45 patches 26 hash b5e6b7609699f589
+taper.5 patches 26 hash 16254912a9310359
+loft3 patches 2 hash da011dc368964a65
+sweep patches 8 hash 362ddcda8b0ae98b
+coons patches 1 hash 891e39f936b9e9a4
+tetra patches 12 hash 580eb85e70ba363d
+cube patches 24 hash 9ebbe04cd66517a5
+octa patches 24 hash 53654cf88c755de5
+dodeca patches 60 hash 80ae021a53c54645
+icosa patches 60 hash 661ac8506cebdb09
+box(1,2,3) patches 6 hash 51c093e64475dd1d
+neg: sizes must be positive and finite
+neg: radius must be smaller than half the smallest size
+neg: radius must be finite and >= 0
+neg: |factor| must be below 2
+neg: no patches

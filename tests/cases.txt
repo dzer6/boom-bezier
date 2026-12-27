@@ -1,0 +1,111 @@
+# The cases of tests/saved.py, one per line: NAME | ARGUMENTS. A case with a name saves its picture as tests/saved/NAME.png; every case
+# saves its exit code and console text in tests/saved/texts.txt. Arguments are split at blanks; OUT is a folder of the case.
+# Added by itself: every scene file (a picture for scenes, features and fixtures, the message for tests/scenes/errors).
+
+# pictures
+ch12 | --scene ch12 --render-mode pathtrace --width 200 --height 100 --samples 8 --seed 42
+ch12-seed2 | --scene-file scenes/ch12.scene.edn --render-mode pathtrace --width 200 --height 100 --samples 8 --seed 2
+ch12-seed3 | --scene-file scenes/ch12.scene.edn --render-mode pathtrace --width 200 --height 100 --samples 8 --seed 3
+ch12-looks | --scene ch12 --render-mode pathtrace --width 200 --height 100 --samples 8 --seed 42 --texture teapots=marble:4 --bump teapots=noise:6:0.5 --texture floor=image-world:models/textures/wood.jpg:2.5 --bump floor=image-world:models/textures/wood.jpg:0.25:2.5 --emissive spheres=3,3,3 --sky 1.0,0.45,0.15:0.35,0.05,0.02:1.5
+ch12-earth | --scene-file scenes/ch12.scene.edn --render-mode pathtrace --width 200 --height 100 --samples 8 --seed 5 --texture spheres=image:models/textures/earth.jpg
+catalogue-seed2 | --scene-file scenes/catalogue.scene.edn --render-mode pathtrace --width 120 --height 60 --samples 4 --seed 2
+showcase-surface | --scene-file scenes/showcase.scene.edn --width 160 --height 90 --samples 4 --seed 5
+bpt-surface | --scene-file scenes/bpt.scene.edn --width 120 --height 90 --seed 8
+gallery-surface | --scene-file scenes/gallery.scene.edn --render-mode surface --width 160 --height 90
+builtin-surface | --scene-file tests/scenes/features/builtin.scene.edn --width 120 --height 90
+arabic-digits | --scene-file scenes/ch12.scene.edn --width ٣٢ --height ١٦ --seed ٧
+hex-sky | --scene-file scenes/ch12.scene.edn --render-mode pathtrace --width 32 --height 16 --samples 2 --sky 0x1p-1,0x.8p0,1:0x1p-2,0,0x1.8p-1
+photo-cut-short | --scene-file scenes/ch12.scene.edn --render-mode pathtrace --width 48 --height 24 --samples 2 --texture spheres=image:tests/scenes/fixtures/jpeg/wood-trunc.jpg
+photo-cut-short-restarts | --scene-file scenes/ch12.scene.edn --render-mode pathtrace --width 48 --height 24 --samples 2 --texture spheres=image:tests/scenes/fixtures/jpeg/earth-rst-trunc.jpg
+ch12-surface | --scene-file scenes/ch12.scene.edn --width 160 --height 80 --seed 7
+depth-and-normals | --scene ch12 --width 64 --height 32 --aov depth:OUT/d.f32,normal:OUT/n.f32
+depth-pathtrace | --scene catalogue --render-mode pathtrace --samples 2 --width 32 --height 16 --aov depth:OUT/d.f32
+sky-replaces-band | --sky 1,1,1:0.2,0.3,0.4:2.5 --scene-file tests/scenes/features/t8.scene.edn --width 80 --height 40 --samples 2 --render-mode pathtrace
+no-bounces | --max-bounces 0 --width 40 --height 20 --samples 2 --render-mode pathtrace
+coarse-trees | --levels 2 --width 40 --height 20
+lowest-seed | --seed -2147483648 --width 40 --height 20 --samples 1 --render-mode pathtrace
+
+# console text of runs without a picture
+ | --scene-file scenes/gallery.scene.edn --width 48 --height 24 --aov normal:OUT/n.f32 --aov-only true
+ | --scene ch12 --render-mode pathtrace --width 48 --height 24 --samples 2 --seed 42 --ray-stats
+ | --scene ch12 --width 32 --height 16 --ray-stats --texture floor=marble:4 --bump teapots=noise:6:0.5 --emissive spheres=1,1,1
+ | --scene-file tests/scenes/fixtures/edge/spheres-only.scene.edn --width 40 --height 20 --ray-stats
+ | --scene ch12 --width 48 --height 24 --ray-stats
+ | --scene-file tests/scenes/features/builtin.scene.edn --width 64 --height 32 --ray-stats
+ | --scene-file tests/scenes/features/look1.scene.edn --width 48 --height 27 --ray-stats
+
+# options and mistakes
+ | --scene ch12 --width 40 --height 20
+ | --help
+ | --scene nope
+ | --render-mode nope
+ | --aov-only maybe
+ | --aov-only true
+ | --sky 1,1:0,0,0
+ | --ray-stats --benchmark 2
+ | --seed 2147483648
+ | --threads 0
+ | --levels 9
+ | --benchmark 2 --width 40 --height 20
+ | --scene-file tests/scenes/features/builtin.scene.edn --scene ch12
+ | --scene-file scenes/catalogue.scene.edn --width 9000
+ | --scene-file tests/scenes/modes/render-mode.scene.edn
+ | --width 8 --height 8
+ | --scene everything --width 8 --height 8
+ | --width 8 --height 8 --ray-stats --aov depth:OUT/x.f32
+ | --width 8 --height 8 --benchmark 2 --aov depth:OUT/x.f32 --aov-only true
+ | --width 8 --height 8 --aov depth:OUT/x.f32,normal:OUT/./x.f32
+ | --no-such-option
+ | --scene-file scenes/ch12.scene.edn --width 0
+ | --scene-file scenes/ch12.scene.edn --samples x
+ | --seed
+ | --scene-file scenes/ch12.scene.edn --sky +NaN,1,1:1,1,1
+ | --scene-file tests/scenes/fixtures/include/base.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+# textures, bumps and lamps on the command line
+ | --scene-file scenes/ch12.scene.edn --texture floor=marble:x --width 8 --height 8
+ | --scene-file scenes/ch12.scene.edn --texture floor=bogus --ray-stats
+ | --scene-file scenes/ch12.scene.edn --width 8 --height 8 --bump floor=noise:1:x
+ | --scene-file scenes/ch12.scene.edn --width 8 --height 8 --bump teapots=image:models/textures/nope.jpg:0.5
+ | --scene-file scenes/ch12.scene.edn --width 8 --height 8 --emissive spheres=1,2
+ | --scene-file scenes/ch12.scene.edn --width 8 --height 8 --emissive spheres=NaN,1,1
+ | --scene-file scenes/ch12.scene.edn --width 8 --height 8 --texture floor=grid:0
+ | --scene-file scenes/ch12.scene.edn --width 8 --height 8 --texture spheres=image:models/textures/nope.jpg
+ | --scene-file scenes/ch12.scene.edn --width 8 --height 8 --texture floor=checker:1:2,0,0 --texture spheres=marble:-1
+ | --scene-file scenes/ch12.scene.edn --width 8 --height 8 --texture floor=marble:1 --bump floor=bogus --emissive spheres=x
+ | --scene-file scenes/ch12.scene.edn --width 8 --height 8 --emissive spheres=x --texture floor=bogus
+ | --scene-file scenes/ch12.scene.edn --width 0 --texture floor=bogus
+ | --scene-file scenes/ch12.scene.edn --texture floor=bogus --width 0
+ | --scene-file scenes/ch12.scene.edn --texture nowhere=marble:1
+ | --scene-file scenes/ch12.scene.edn --width 8 --height 8 --texture spheres=image:models/textures/LICENSES.md
+ | --scene-file scenes/ch12.scene.edn --width 8 --height 8 --texture spheres=image:models/textures
+ | --scene-file scenes/ch12.scene.edn --width 8 --height 8 --bump floor=image-world:models/textures/LICENSES.md:0.5:2
+# control points that are no numbers (nan, infinity, 1e400)
+ | --scene-file tests/scenes/fixtures/nonfinite/err/nan-rib.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+ | --scene-file tests/scenes/fixtures/nonfinite/err/nant-rib.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+# hexadecimal numbers and the digits of other scripts
+ | --sky 0x1p1,1,1:1,1,1 --scene-file scenes/ch12.scene.edn --width 8 --height 8
+ | --sky 0x1p-3,1,1:1,1,1 --scene-file scenes/ch12.scene.edn --width 8 --height 8
+ | --sky 0x1p-1074,1,1:1,1,1 --scene-file scenes/ch12.scene.edn --width 8 --height 8
+ | --sky 0x1.fffffffffffffp1023,1,1:1,1,1 --scene-file scenes/ch12.scene.edn --width 8 --height 8
+ | --sky 0x1p1024,1,1:1,1,1 --scene-file scenes/ch12.scene.edn --width 8 --height 8
+ | --sky 0x.p1,1,1:1,1,1 --scene-file scenes/ch12.scene.edn --width 8 --height 8
+ | --sky 0x1p-1,0x.8p0,1:0x1p-2,0,0x1.8p-1 --scene-file scenes/ch12.scene.edn --width 8 --height 8
+ | --scene-file scenes/ch12.scene.edn --width ٣ --height ٤
+ | --width ８ --height 4 --scene-file scenes/ch12.scene.edn
+ | --seed -٤٢ --scene-file scenes/ch12.scene.edn --width 8 --height 4
+ | --scene-file scenes/ch12.scene.edn --width 𝟖 --height 4
+ | --scene-file scenes/ch12.scene.edn --width 8 --height 8 --texture floor=checker:0x1p-1:1,1,1
+ | --scene-file scenes/ch12.scene.edn --width 8 --height 8 --texture floor=grid:٤
+ | --scene-file tests/scenes/fixtures/numbers/err/hex-rib.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+ | --scene-file tests/scenes/fixtures/numbers/err/no-break-space-rib.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+ | --scene-file tests/scenes/fixtures/numbers/err/edn-arab.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+ | --scene-file tests/scenes/fixtures/numbers/err/edn-emsp.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+ | --scene-file tests/scenes/fixtures/numbers/err/edn-hex.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1
+ | --scene-file scenes/ch12.scene.edn --width 8 --height 8 --texture spheres=image:tests/scenes/fixtures/jpeg/wood-hdr700.jpg
+ | --scene-file scenes/ch12.scene.edn --width 8 --height 8 --texture spheres=image:tests/scenes/fixtures/jpeg/soi-only.jpg
+ | --scene-file scenes/ch12.scene.edn --width 8 --height 8 --output .
+ | --scene-file scenes/ch12.scene.edn --width 8 --height 8 --threads 40000
+ | --scene-file scenes/ch12.scene.edn --width 8 --height 8 --threads 32768
+ | --scene-file scenes/ch12.scene.edn --width 8 --height 8 --threads 2147483647
+ | --scene-file scenes/ch12.scene.edn --render-mode pathtrace --width 8 --height 8 --samples 1 --threads 40000
+ | --scene-file scenes/ch12.scene.edn --width 8 --height 8 --output models

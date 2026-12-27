@@ -1,0 +1,57 @@
+//! sRGB, the scale of the bytes in a photo and on a screen (IEC 61966-2-1): twice the byte is far more than twice the light.
+
+use crate::math::libm::power;
+
+/// The light, 0 to 1, of an sRGB value from 0 to 1.
+fn light(value: f64) -> f64 {
+    if value <= 0.04045 { value / 12.92 } else { power_2_4((value + 0.055) / 1.055) }
+}
+
+/// x to the 2.4, for x from 0 to 1: x^2 times its fifth root, by Newton's method from above.
+fn power_2_4(x: f64) -> f64 {
+    let square = x * x;
+    let mut root: f64 = 1.0;
+    loop {
+        let next = root - (root - square / power(root, 4)) / 5.0;
+        if !(next < root) {
+            return square * root;
+        }
+        root = next;
+    }
+}
+
+/// The light of every byte.
+pub fn light_of_bytes() -> Vec<f64> {
+    (0..256).map(|byte| light(byte as f64 / 255.0)).collect()
+}
+
+/// Turns light into the nearest byte.
+pub struct Screen {
+    /// the light half way (in bytes) from every byte to the next
+    steps: Vec<f64>,
+}
+
+impl Screen {
+    pub fn new() -> Screen {
+        Screen { steps: (0..255).map(|byte| light((byte as f64 + 0.5) / 255.0)).collect() }
+    }
+
+    /// (A NaN is black.)
+    pub fn byte(&self, light: f64) -> u8 {
+        self.steps.partition_point(|&step| step <= light) as u8
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bytes_keep_their_value() {
+        let (screen, lights) = (Screen::new(), light_of_bytes());
+        assert!((0..256).all(|byte| screen.byte(lights[byte]) == byte as u8));
+        assert!(screen.byte(-1.0) == 0 && screen.byte(f64::NAN) == 0 && screen.byte(7.0) == 255);
+        // the middle grey of a photo card: 18 % of the light is byte 118
+        assert!(screen.byte(0.18) == 118 && (lights[188] - 0.502886).abs() < 1e-6);
+    }
+}

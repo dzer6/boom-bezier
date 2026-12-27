@@ -1,0 +1,154 @@
+//! Surfaces of revolution and extrusions as bicubic patches (docs/scene-files.md).
+//! KAPPA here is the SHORT constant 0.5522847498 (freeform.rt has a longer one). A profile is a chain of cubic Bézier
+//! segments in the plane: 3k+1 control points [a, b].
+
+use crate::bezier::patch::Patch;
+use crate::io::error::{fail, Result};
+use crate::io::numbers::double_str;
+use crate::math::libm::max;
+use crate::math::vec3::v3;
+
+const KAPPA: f64 = 0.5522847498;
+/// The least radius: a point on the axis stays a hair off it.
+const AXIS_R: f64 = 1e-9;
+/// How far the ends of a closed profile may lie apart.
+const CLOSED_TOL: f64 = 1e-9;
+/// A point of the plane.
+type Point = [f64; 2];
+
+/// The unit circle at 0, 1, 2 and 3 quarter turns.
+const QUARTERS: [Point; 4] = [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]];
+
+pub type Profile = Vec<Point>;
+
+/// f of each pair of coordinates.
+fn zip([ax, ay]: Point, [bx, by]: Point, f: impl Fn(f64, f64) -> f64) -> Point {
+    [f(ax, bx), f(ay, by)]
+}
+
+/// Quarter `arc` of the unit circle as one cubic.
+fn arc_control(arc: usize) -> [Point; 4] {
+    let (start, end) = (QUARTERS[arc], QUARTERS[(arc + 1) % 4]);
+    let towards = |a: Point, b: Point| zip(a, b, |a, b| a + KAPPA * b);
+    [start, towards(start, end), towards(end, start), end]
+}
+
+/// The segments of a profile, four control points each; neighbours share their end point.
+fn segments(profile: &Profile) -> impl Iterator<Item = &[Point]> + '_ {
+    profile.windows(4).step_by(3)
+}
+
+fn check_profile(profile: &Profile) -> Result<()> {
+    if profile.len() < 4 || (profile.len() - 1) % 3 != 0 {
+        return fail("profile needs 3k+1 control points (k >= 1)");
+    }
+    if !profile.iter().flatten().all(|x| x.is_finite()) {
+        return fail("non-finite profile point");
+    }
+    Ok(())
+}
+
+fn positive(v: f64, name: &str) -> Result<()> {
+    if v > 0.0 && v.is_finite() { Ok(()) } else { fail(format!("{} must be positive, got {}", name, double_str(v))) }
+}
+
+/// The profile [radius, height] turned about the y axis: four patches per segment.
+pub fn revolve(profile: &Profile) -> Result<Vec<Patch>> {
+    check_profile(profile)?;
+    if let Some([radius, _]) = profile.iter().find(|p| p[0] < 0.0) {
+        return fail(format!("profile radius must be >= 0, got {}", double_str(*radius)));
+    }
+    let mut patches = Vec::new();
+    for segment in segments(profile) {
+        for arc in 0..4 {
+            let ring = arc_control(arc);
+            patches.push(Patch::from_fn(|i, j| {
+                let ([x, z], [radius, height]) = (ring[3 - i], segment[j]);
+                let r = max(radius, AXIS_R);
+                v3(r * x, height, r * z)
+            }));
+        }
+    }
+    Ok(patches)
+}
+
+/// The profile of straight lines through the corners.
+fn polyline(corners: &[Point]) -> Profile {
+    let mut profile = vec![corners[0]];
+    for side in corners.windows(2) {
+        let (a, b) = (side[0], side[1]);
+        let at = |t: f64| zip(a, b, |a, b| a + (b - a) * t);
+        profile.extend([at(1.0 / 3.0), at(2.0 / 3.0), b]);
+    }
+    profile
+}
+
+pub fn cylinder(r: f64, h: f64, capped: bool) -> Result<Vec<Patch>> {
+    positive(r, "r")?;
+    positive(h, "h")?;
+    let wall = [[r, 0.0], [r, h]];
+    revolve(&if capped { polyline(&[[0.0, 0.0], wall[0], wall[1], [0.0, h]]) } else { polyline(&wall) })
+}
+
+pub fn cone(r: f64, h: f64) -> Result<Vec<Patch>> {
+    positive(r, "r")?;
+    positive(h, "h")?;
+    revolve(&polyline(&[[0.0, 0.0], [r, 0.0], [0.0, h]]))
+}
+
+pub fn torus(big_r: f64, r: f64) -> Result<Vec<Patch>> {
+    positive(r, "r")?;
+    if !(big_r >= r) {
+        return fail(format!("torus needs R >= r, got R={} r={}", double_str(big_r), double_str(r)));
+    }
+    // the circle of radius r about [big_r, 0], closed by its first point
+    let on_circle = |[x, y]: Point| [big_r + r * x, r * y];
+    let mut circle: Profile = (0..4).flat_map(|arc| arc_control(arc).into_iter().take(3)).map(on_circle).collect();
+    circle.push(circle[0]);
+    revolve(&circle)
+}
+
+pub fn barrel(r: f64, h: f64, bulge: f64) -> Result<Vec<Patch>> {
+    positive(r, "r")?;
+    positive(h, "h")?;
+    if !(bulge >= 0.0) {
+        return fail(format!("bulge must be >= 0, got {}", double_str(bulge)));
+    }
+    let mut profile = polyline(&[[0.0, 0.0], [r, 0.0]]);
+    profile.extend([[r + bulge, h / 3.0], [r + bulge, 2.0 * h / 3.0]]);
+    profile.extend(polyline(&[[r, h], [0.0, h]]));
+    revolve(&profile)
+}
+
+pub fn column(base_r: f64, shaft_r: f64, cap_r: f64, h: f64) -> Result<Vec<Patch>> {
+    positive(base_r, "base-r")?;
+    positive(shaft_r, "shaft-r")?;
+    positive(cap_r, "cap-r")?;
+    positive(h, "h")?;
+    revolve(&polyline(&[
+        [0.0, 0.0],
+        [base_r, 0.0],
+        [base_r, 0.08 * h],
+        [shaft_r, 0.08 * h],
+        [shaft_r, 0.85 * h],
+        [cap_r, 0.9 * h],
+        [cap_r, h],
+        [0.0, h],
+    ]))
+}
+
+/// The closed profile [x, z] pulled up from y = 0 to `height`: one patch per segment.
+pub fn extrude(profile: &Profile, height: f64) -> Result<Vec<Patch>> {
+    check_profile(profile)?;
+    positive(height, "height")?;
+    let gap = zip(profile[0], profile[profile.len() - 1], |first, last| (first - last).abs());
+    if gap.iter().any(|&gap| gap > CLOSED_TOL) {
+        return fail("extrude profile must be closed (last point equal to first)");
+    }
+    Ok(segments(profile)
+        .map(|segment| Patch::from_fn(|i, j| {
+            let [x, z] = segment[j];
+            v3(x, (i as f64) * height / 3.0, z)
+        }))
+        .collect())
+}

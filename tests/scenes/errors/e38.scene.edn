@@ -1,0 +1,1 @@
+{:camera {:from [0 0 5] :at [0 0 0] :vfov 30} :sky {:horizon [1 1 1] :zenith [1 1 1] :band [0.8 0.2]} :objects []}

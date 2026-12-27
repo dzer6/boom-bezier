@@ -1,0 +1,919 @@
+\documentclass[10pt,twocolumn]{article}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[letterpaper,textwidth=7.0in,textheight=9.3in,columnsep=0.3in]{geometry}
+\usepackage{mathptmx}
+\usepackage{amsmath,amssymb}
+\usepackage{microtype}
+\usepackage{graphicx}
+\usepackage{booktabs,array,float}
+\usepackage[font=small,labelfont=bf,skip=4pt]{caption}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage{xcolor}
+\usepackage[colorlinks,allcolors=blue!45!black]{hyperref}
+\hypersetup{pdftitle={Path tracing bicubic B\'ezier patches without triangles},pdfauthor={Andrew Panfilov}}
+\graphicspath{{figures/}}
+\setlength{\bibsep}{2pt plus 1pt}
+\renewcommand{\bibfont}{\small}
+\renewcommand{\topfraction}{.92}\renewcommand{\dbltopfraction}{.92}\renewcommand{\textfraction}{.06}
+\renewcommand{\floatpagefraction}{.85}\renewcommand{\dblfloatpagefraction}{.85}
+\setcounter{topnumber}{3}\setcounter{dbltopnumber}{3}\setcounter{totalnumber}{5}
+\newcommand{\vect}[1]{\mathbf{#1}}
+\newcommand{\eps}{\varepsilon}
+\newcommand{\fig}[1]{Figure~\ref{fig:#1}}
+\newcommand{\tab}[1]{Table~\ref{tab:#1}}
+\newcommand{\sect}[1]{Section~\ref{sec:#1}}
+\newcommand{\figs}[2]{Figures~\ref{fig:#1} and~\ref{fig:#2}}
+\newcommand{\ten}[1]{10^{#1}}
+\newcommand{\by}{\,\times\,}
+\emergencystretch=1.2em
+
+\title{\bfseries Path Tracing Bicubic B\'ezier Patches without Triangles:\\ Proven Cells, a Numerical Search for the Rest}
+\author{Andrew Panfilov}
+\date{December 2026}
+
+\raggedbottom
+\begin{document}
+\twocolumn[{%
+\begin{@twocolumnfalse}
+\maketitle
+\begin{center}
+\includegraphics[width=.86\textwidth]{teatime.jpg}
+\captionof{figure}{A scene of 29 bodies, made of 11{,}938 different bicubic patches, and 11 spheres, path traced at $1600\by900$ pixels with 512 samples per pixel. No surface was
+turned into triangles: each ray is intersected with the patches themselves.}
+\label{fig:teaser}
+\end{center}
+\begin{abstract}\noindent
+Curved models made of B\'ezier patches are usually cut into triangles before they are ray traced. We describe \emph{boom-bezier}, a path tracer that
+intersects rays with bicubic patches directly and is built around one question: which crossing of the ray and the surface is the nearest? Every patch
+is divided in advance into nearly flat cells. Each cell carries a 44-byte \emph{tile}: a parallelogram with two error bounds, with which two cross
+products and a determinant show that a ray has no crossing with the cell, or exactly one. This settles 84 to 90\,\% of the cells that rays reach in our five
+measured scenes. The others go to a slower search that projects the patch on two planes through the ray and halves the cell until
+the Krawczyk test isolates every crossing. The parts are known techniques; we report how they fit together, which details decided whether rays were lost
+(poles, folds, borders, starting points, the rounding of large coordinates), and what we measured and rejected. Against a separately written
+subdivision search, none of 33.7 million camera and bounce rays in 42 checks was missed, wrong or spurious, and 3 could not be decided. The program is written
+in Rattle, whose checker proved it free of undefined behaviour; its geometric results are tested, not formally proven.
+\end{abstract}
+\vspace{1.2em}
+\end{@twocolumnfalse}}]
+
+% ---------------------------------------------------------------------------------------------------------------------------------
+\section{Introduction}\label{sec:intro}
+
+A bicubic B\'ezier patch describes a smooth piece of surface with sixteen points. Renderers commonly replace it by triangles, because a ray and a
+triangle meet in at most one point that a short formula gives. The price is a mesh whose fineness has to be chosen in advance, and whose facets show in outlines,
+reflections and refractions when the choice was too coarse. Intersecting the ray with the patch itself avoids the mesh, but asks for the roots of a
+polynomial system, and there may be several of them.
+
+A path tracer makes this harder than a picture of first hits does. It follows light over many bounces, so most rays start \emph{on} a surface, in any
+direction, often almost along it. One lost crossing in a glass teapot lets the light out of the glass; one false crossing beside the start of a ray turns a white wall
+grey. Our earlier engine, which started one Newton iteration in each chosen cell, made such errors (\sect{accuracy}).
+
+This paper describes the engine that replaced it, in the renderer \emph{boom-bezier}. Its principle is to search \emph{every} cell whose box a ray enters for \emph{all}
+crossings, and to make that affordable by deciding most cells with a cheap test that errs only on the side of ``undecided''.
+
+\paragraph{What is known and what is ours.} Almost every part has been published before; \sect{related} names the sources of the search, and the later sections those of
+the other parts. We claim no new theory. What we contribute is
+\begin{itemize}\setlength\itemsep{0pt}\setlength\parskip{0pt}
+\item a combination in which the parallelogram carries the bounds for an interval proof of its own, taken over a slightly larger cell so that a crossing on the border of the cell can be proven too
+(\sect{cell});
+\item the repairs that brought the number of lost rays in our tests to zero, each with the case that made it necessary (Sections~\ref{sec:search}--\ref{sec:rounding});
+\item measurements of the whole and of the choices inside it, with the ideas that did not help (\sect{evaluation});
+\item an account of which features of the language Rattle the program uses, which it does not, and why (\sect{program}).
+\end{itemize}
+
+\paragraph{Origin.} The core idea, to divide B\'ezier surfaces into small patches and to keep these in a spatial tree, is older than this program. The author
+began to work on casting rays at B\'ezier surfaces in 1999, as a high school student, and completed the original work in 2003, as a university student. It was
+written in C++ and used spheres as bounding volumes, to discard quickly the patches that a ray cannot meet. (Methods of this kind had been published before,
+see \sect{related}; the present renderer uses boxes, for a reason given in Table~\ref{tab:rejected}.)
+
+In 2020, during the COVID-19 lockdown, the author ported the code to Clojure, as an extension of a well-known tutorial ray tracer~\cite{clojure2d,shirley2025}. A port to
+Java followed in 2026, made with the AI tool Claude Code; it uses Project Babylon to compute on the GPU. When Rattle~\cite{rattle} was released, the Java version was ported to it, again with
+Claude Code, and served as reference. Extensive tests then exposed the lost and false crossings that this paper describes; repairing them, and making the program
+faster, led to the present engine. \sect{why} says why Rattle was chosen.
+
+% ---------------------------------------------------------------------------------------------------------------------------------
+\section{Related Work}\label{sec:related}
+
+\paragraph{Iteration and its starting points.} Ray tracing of parametric patches has been studied since at least \citet{kajiya1982}. A large family of methods finds a
+starting point with a hierarchy of boxes and refines it with Newton's method, for example \citet{martin2000} for trimmed NURBS and
+\citet{geimer2005} for bicubic patches with SIMD instructions; other direct methods for free-form surfaces are described in~\cite{sweeney1986,benthin2004,abert2006}. \citet{martin2000} report a miss
+when an iteration leaves the parameter domain, a rule we had to change (\sect{newton}). \citet{barth1993} store in the leaves of a binary tree the parallelogram that approximates a part of
+the surface, and use its intersection with the ray as the starting point; parallelepipeds enclose the parts. Our tile is such a parallelogram, but it also decides \emph{how many} crossings there are.
+
+\paragraph{Tests that isolate roots.} \citet{toth1985} uses interval analysis to find a region from which Newton's method is safe to start, and divides the domain where the test
+fails. The operator he uses is due to \citet{krawczyk1969}, and \citet{moore1977} gives the existence test. \citet{srijuntongsiri2008} analyse Newton-and-subdivision methods and point
+out that Toth's test cannot detect a zero on the border of a sub-patch, which leads to excessive subdivision; they use a different criterion (Kantorovich's). We keep the Krawczyk test and
+enlarge the cell in the tile.
+
+\paragraph{B\'ezier clipping.} \citet{nishita1990} write the ray as two planes and cut away parts of the domain that the convex hull shows to be empty, a method also applied to
+curves~\cite{sederberg1990}. \citet{efremov2005} make it more robust, and \citet{tejima2015} make it free of cracks for subdivision surfaces.
+\citet{binder2018} intersect such surfaces on a GPU by traversing the patches without a stack. \citet{dammertz2006} refine a hierarchy of boxes until floating-point precision is reached.
+We borrow the two planes, but not the clipping.
+
+\paragraph{Trees, sampling and verified code.} The scene tree is a bounding volume hierarchy built with the surface area
+heuristic~\cite{goldsmith1987,macdonald1990} in bins~\cite{wald2007}, with four boxes per node as in multi-branching hierarchies~\cite{wald2008,dammertz2008}. The sources for
+shapes, sampling and materials are cited where they are used (Sections~\ref{sec:shapes} and~\ref{sec:light}). The Rattle repository contains a ray tracer that is verified from the physics down to floating point~\cite{rattle}, for simpler shapes than ours; for our program only memory safety is
+proven (\sect{program}).
+
+% ---------------------------------------------------------------------------------------------------------------------------------
+\section{Overview}\label{sec:overview}
+
+\begin{figure*}[t]
+\centering\includegraphics[width=\textwidth]{pipeline.pdf}
+\caption{The way of a ray. Two trees find the cells it may meet (\sect{cells}); the tile of a cell decides most of them, and a fallback search the rest (\sect{cell}); Newton's method
+refines each isolated crossing (\sect{newton}); the nearest one is shaded, and the path goes on (\sect{light}).}
+\label{fig:pipeline}
+\end{figure*}
+
+\begin{figure}[t]
+\centering\includegraphics[width=\columnwidth]{patch.pdf}
+\caption{(a)~A bicubic patch with its $4\by4$ control points. The surface touches the corners and lies in the convex hull of the net. (b)~The teapot~\cite{crow1987} as the
+32 patches the renderer reads.}
+\label{fig:patch}
+\end{figure}
+
+\paragraph{Patch and crossing.} A patch (\fig{patch}) is the surface
+\begin{equation}
+\vect S(u,v)=\sum_{i=0}^{3}\sum_{j=0}^{3}B_i(u)\,B_j(v)\,\vect P_{ij},\qquad u,v\in[0,1],
+\label{eq:patch}
+\end{equation}
+with control points $\vect P_{ij}$ and the cubic Bernstein polynomials $B_i$. We use three classical properties~\cite{farin2002}: a patch lies in the convex hull of its control points; any part of it is
+again a bicubic patch, whose points de Casteljau's algorithm gives; and its derivatives $\vect S_u,\vect S_v$ are B\'ezier surfaces too, with differences of neighbouring control
+points as their net, so that they can be bounded in the same way. A ray $\vect o+t\,\vect d$ crosses the patch where
+\begin{equation}
+\vect S(u,v)=\vect o+t\,\vect d,\qquad t_{\min}<t .
+\label{eq:crossing}
+\end{equation}
+
+\paragraph{Objects.} A scene consists of spheres and of bodies, which are lists of patches.
+A body has a centre and one scale. Rays are carried into the space of the model without normalising $\vect d$, so $t$ means the same everywhere.
+
+\paragraph{Stages.} \sect{shapes} makes the patches. \fig{pipeline} shows the way of a ray and also the plan of the sections after that. Section~\ref{sec:cells} answers \emph{where} a crossing may be, \sect{cell} \emph{how many} there are in a cell,
+and \sect{newton} \emph{exactly where} each is. \sect{rounding} collects what floating-point rounding requires of these stages. \sect{light} treats the path between the
+crossings, and \sect{program} the program as such. The constants of the engine are collected in Appendix~\ref{sec:constants}.
+We leave out the edges of the program: the formats of scene and model files, the JPEG decoder and the PNG writer, the command line, a quick preview with one ray per pixel, and the
+output of depth, normals and counts.
+
+% ---------------------------------------------------------------------------------------------------------------------------------
+\section{How Shapes Become Patches}\label{sec:shapes}
+
+\begin{figure*}[t]
+\centering\includegraphics[width=\textwidth]{shapes.pdf}
+\caption{Shapes made of patches; circles are control points. (a)~A profile turned about an axis gives four patches for each of its curves. (b)~A profile moved along a path; copies of the profile's
+net (blue) stand at the control points of the path. (c)~A rounded box: 6 flat faces, 12 edges, 8 corners. (d)~To bend a box, its control points are moved to their true places. The surface then
+stays short of the true arcs (dashed). (e)~How far a quarter circle made of one cubic lies outside the true one, relative to its radius.}
+\label{fig:shapes}
+\end{figure*}
+
+Everything but a sphere is turned into bicubic patches when the scene is built. The search in the next sections then knows only one kind of surface, and takes the patches for the truth. So any
+error of the conversion shows in the picture. We measured it (\tab{shapes}): the renderer made the patches, and up to $81\by81$ points of each were compared with a formula.
+
+\paragraph{Exact shapes.} A quadrilateral is a bicubic patch whose control points are spread evenly. Boxes, the five Platonic solids, pyramids and flat polygons consist of such patches. Each face of a box is one patch. A face of the other solids, or a polygon, is cut into quadrilaterals around its centre; a polygon with inward corners is first cut into triangles. A curved profile that is pulled up gives one patch for each of its curves. A Coons patch~\cite{coons1967} fills four
+curves that meet at their ends. A loft is a smooth skin that runs exactly through given curves, and between them as Catmull and Rom's splines do~\cite{catmull1974}. Models read from files consist of patches already. They
+are changed only by exact steps: from B-spline or Catmull--Rom to B\'ezier control points, a turn, a move, and a scale that brings the farthest control point to a distance of 1.
+
+\paragraph{Circles.} No polynomial curve is an arc of a circle. The usual cubic for a quarter circle~\cite{goldapp1991} has its inner control points at a distance of $\frac43(\sqrt2-1)$ radii from the ends, along the tangents.
+It lies up to 0.027\,\% of the radius outside the circle (\fig{shapes}e), and its normal is off by up to $0.07^\circ$. All surfaces of revolution inherit this error, and a torus has it twice.
+Spheres stay spheres (\sect{sphere}). The eight corners of a rounded box are the weak spot: each is a Coons patch with one side drawn together into a point, lies up to 4.9\,\% of the radius inside the true
+corner, and its normal is off by up to $10^\circ$.
+
+\paragraph{Moved control points.} A profile that is swept along a path is placed at each control point of the path, in frames that turn as little as possible~\cite{wang2008}. An object is bent, twisted or tapered~\cite{barr1984} by moving
+its control points. Both are quick, but the surface between the points does not follow exactly. A bent patch misses its arc by about a third of the arc's height, 7.3\,\%
+of the length for a box bent by $90^\circ$. The remedy is smaller patches: with the long sides cut into 2, 4 and 8 patches the error falls to 1.9, 0.47 and 0.12\,\%.
+
+\begin{table}[t]
+\centering\small
+\caption{Largest measured distance between the patches of a shape and the surface they stand for. ``Exact'' means within rounding, below $\ten{-14}$. The pipe has a radius of 0.2 and runs straight or along a quarter of a circle of radius 1. Bent and twisted by $90^\circ$, tapered by 0.5: along the $x$ axis, relative to the longest side; the box has sides $1:0.2:0.3$.}\label{tab:shapes}
+\setlength{\tabcolsep}{2.5pt}
+\begin{tabular}{@{}lrl@{}}
+\toprule
+shape & patches & error\\
+\midrule
+box & 6 & exact\\
+Platonic solids & 12 to 60 & exact\\
+polygon, extrusion, Coons patch & 1 or more & exact\\
+cylinder & 4 & 0.027\,\% of radius\\
+torus, radii 1 and 0.4 & 16 & 0.047\,\% of ring radius\\
+rounded box, edges & 12 & 0.027\,\% of radius\\
+rounded box, corners & 8 & 4.9\,\% of radius\\
+pipe, straight & 4 & 0.027\,\% of radius\\
+pipe, quarter circle & 4 & 12\,\% of radius\\
+box, bent / twisted & 6 & 7.3\,\% / 1.5\,\%\\
+box, tapered & 6 & exact\\
+teapot, bent / twisted & 32 & 3.0\,\% / 1.9\,\%\\
+teapot, tapered & 32 & 0.46\,\%\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+An object is first deformed, then scaled, turned and moved; these last three are exact.
+
+% ---------------------------------------------------------------------------------------------------------------------------------
+\section{Which Cells May the Ray Meet?}\label{sec:cells}
+
+\subsection{One adaptive quadtree per patch}
+
+\begin{figure*}[t]
+\centering\includegraphics[width=\textwidth]{quadtree.pdf}
+\caption{Adaptive quadtrees. (a)~The teapot with a tolerance of 0.02 in units of the model, so that the cells can be seen: large cells on the body, small ones where the surface bends. The real tolerance is 38 times finer: $\ten{-3}/1.9$, as the teapot appears at a scale of 1.9. (b)~One patch at the real tolerance, in its parameter domain; darker cells are deeper. (c)~Number of flat cells by depth.}
+\label{fig:quadtree}
+\end{figure*}
+
+When the scene is loaded, every patch is divided into quarters, again and again, until each cell is nearly flat (\fig{quadtree}). A cell is flat when no control point of its sub-patch lies farther than $\tau_m$ from the
+bilinear patch through its four corners. The tolerance is $\ten{-3}$ in world units at the size at which the largest copy of the model appears; for this purpose sizes (radii) below 0.4 or above 2 count as 0.4 or 2, because without these
+limits tiny copies got cells too coarse to be fast, and huge ones far more cells than they could use. The depth is limited to 6 by default. Since the bounds of a tile say how far its cell is from flat (\sect{tile}), flatness is by design a matter of speed only: a
+coarse cell is more often undecided.
+
+Each cell has a box around its control points. The boxes of four sibling cells are stored together and tested together. All quadtrees of a scene lie in two arrays, one of cells and one of groups of four boxes.
+
+\subsection{One scene tree with four boxes per node}\label{sec:tree}
+
+\begin{figure*}[t]
+\centering\includegraphics[width=\textwidth]{tree4.pdf}
+\caption{The scene tree, here built for a slice through one teapot. (a)~The root has four boxes; numbers give the order in which the ray enters them. (b)~One level down. (c)~The
+slab tests of a node run in the four lanes of one SIMD register; the boxes that are hit go on a stack, the nearest on top.}
+\label{fig:tree4}
+\end{figure*}
+
+Above the quadtrees stands one tree for the whole scene (\fig{tree4}). A node holds up to four boxes, and each box holds another node or one item. An item is a sphere or a part of a patch \emph{two quadtree levels down}, so a patch gives up to 16 items.
+Smaller items fit the surface better but cost memory; \sect{evaluation} shows the measurements behind the number two. The tree is built from the top with the surface area heuristic in 16 bins along the longest axis of the centroids; a node takes four children by dividing, three times, the part whose box has the largest
+surface.
+
+The slab test~\cite{kay1986} handles the four boxes of a node at once. Each lane rounds exactly like a single test, so the pictures do not depend on it. The ray visits near boxes first, and a box that it enters behind the nearest crossing found so far is dropped.
+
+\subsection{Copies share one model}
+
+\begin{figure}[t]
+\centering\includegraphics[width=\columnwidth]{copies.pdf}
+\caption{Objects that differ only in place and scale share patches, quadtrees and tiles. A different turn needs a set of its own.}
+\label{fig:copies}
+\end{figure}
+
+Objects with the same model, read from a file, and the same rotation share the patches and all that was computed for them (\fig{copies}); a copy adds only its centre, its scale and its items in the scene tree. A turned
+model gets patches of its own, since its axis-aligned boxes differ, and so does one that is deformed or scaled by different factors along the axes. Built-in shapes always have patches of their own.
+
+% ---------------------------------------------------------------------------------------------------------------------------------
+\section{How Many Crossings Are in a Cell?}\label{sec:cell}
+
+\subsection{The tile: a parallelogram that proves its answer}\label{sec:tile}
+
+\begin{figure*}[t]
+\centering\includegraphics[width=\textwidth]{tile.pdf}
+\caption{Tiles. (a)~A large cell of the teapot, its parallelogram, and the same parallelogram moved by the bound~$\eps$ to both sides. (b)~Three rays in the coordinates $(s,t)$ of the tile. Solid boxes show the bound $\eps$, dotted ones $\beta$. The
+square's box misses the cell: no crossing. The circle's dotted box lies inside the grown cell: exactly one. The triangle fails both tests; its dotted box is so large that only two of its sides are in view. (c)~Verdicts, measured on five scenes ($240\by135$ pixels, 4 samples).}
+\label{fig:tile}
+\end{figure*}
+
+Most cells that a ray reaches are easy: the surface there is almost a parallelogram, and the ray passes clearly through it or clearly beside it. A tile makes this precise. Let $(s,t)\in[-\frac12,\frac12]^2$ be coordinates in the
+cell. The tile stores the surface point $\vect C$ in the middle, two slopes $\vect A$ and $\vect B$ there, and two bounds (\fig{tile}a):
+\begin{align}
+\bigl|\vect S(s,t)-(\vect C+s\vect A+t\vect B)\bigr| &\le \eps &&\text{in the cell},\label{eq:off}\\
+\bigl|\delta_s(\vect S_s-\vect A)+\delta_t(\vect S_t'-\vect B)\bigr| &\le \beta &&\text{in the grown cell}.\label{eq:bend}
+\end{align}
+In~\eqref{eq:bend} the slopes $\vect S_s$ and $\vect S_t'$ may be taken at two different points, and $|\delta_s|,|\delta_t|\le0.7$. The \emph{grown cell} $[-0.7,0.7]^2$ reaches a fifth of the cell's width beyond it on each side. Both bounds come from control points: \eqref{eq:off}
+from the distance between the net of the cell and the net of the parallelogram, \eqref{eq:bend} from the nets of the derivatives. They hold for every ray, so they are computed once. The eleven numbers are stored in single precision, and
+the bounds include the rounding.
+
+For a ray, let
+\begin{equation}
+\begin{aligned}
+D&=\vect A\cdot(\vect d\times\vect B),\\
+s'&=(\vect o-\vect C)\cdot(\vect d\times\vect B),\quad t'=(\vect o-\vect C)\cdot(\vect A\times\vect d).
+\end{aligned}
+\label{eq:tile}
+\end{equation}
+The ray meets the plane of the parallelogram at $(s'/D,\;t'/D)$. We never divide by $D$ before the verdict, since it may be zero.
+
+\textbf{No crossing.} If the ray meets the surface at $(s,t)$, it meets a copy of the parallelogram that is moved by at most $\eps$ at the same $(s,t)$. The move changes $s'$ by at most
+$\eps\,|\vect d\times\vect B|$. So there is no crossing in the cell if
+\begin{equation}
+|s'|>\tfrac12|D|+\eps\,|\vect d\times\vect B|\ \ \text{or}\ \ |t'|>\tfrac12|D|+\eps\,|\vect A\times\vect d| .
+\label{eq:none}
+\end{equation}
+
+\textbf{Exactly one.} Here we use the Krawczyk test, explained in \sect{krawczyk}, with the inverse of the parallelogram's own Jacobian. It reduces to
+\begin{equation}
+|s'|<0.7\,|D|-\beta\,|\vect d\times\vect B|\ \ \text{and}\ \ |t'|<0.7\,|D|-\beta\,|\vect A\times\vect d| .
+\label{eq:one}
+\end{equation}
+Then the grown cell holds exactly one crossing, and $(s'/D,t'/D)$ is where Newton's method starts. If neither test holds, the cell is \emph{undecided}.
+
+The grown cell matters for crossings near the border of a cell. Tested on the cell alone, such a crossing can never be proven, because the uncertainty reaches over the border whatever the accuracy; this is the weakness of Toth's test named in \sect{related}. With the grown cell, two neighbours may both report the crossing. That is harmless, since only the nearest crossing counts and both refine to the same one. Growing the cell saves 3 to 4\,\% of the instructions that the renderer needed before it had tiles.
+
+Both tests are strict, so a cell without slopes ($0<0$) or with values that are not finite is undecided instead of wrongly empty. In our five scenes 10 to 16\,\% of the cells are undecided (\fig{tile}c), most of them grazed by the ray.
+
+\subsection{The fallback search}\label{sec:search}
+
+An undecided cell is searched on the patch itself. The search returns a short list of estimates, one for each crossing. It uses three tools: two planes, the Krawczyk test, and halving.
+
+\subsubsection{The ray as two planes}
+
+\begin{figure*}[t]
+\centering\includegraphics[width=\textwidth]{planes.pdf}
+\caption{(a)~The ray is the line where two planes meet. (b),(c)~The patch as the two planes see it: the distances $(g_1,g_2)$ of its points from them. The ray is the origin. In (b) all control values of $g_1$ are positive, which proves that the
+ray misses; in (c) the test cannot tell.}
+\label{fig:planes}
+\end{figure*}
+
+Following \citet{nishita1990}, we write the ray as the intersection of two planes through it, with unit normals $\vect n_1=\vect d\times\vect e$ (normalised) and $\vect n_2=\vect d\times\vect n_1/|\vect d|$, where $\vect e$ is the axis least aligned with
+the ray. The signed distances of a surface point from the planes,
+\begin{equation}
+\vect g(u,v)=\begin{pmatrix}(\vect S(u,v)-\vect o)\cdot\vect n_1\\(\vect S(u,v)-\vect o)\cdot\vect n_2\end{pmatrix},
+\label{eq:g}
+\end{equation}
+are bicubic Bernstein functions, whose control values are the projected control points. The three unknowns $u,v,t$ have become two, and a crossing is a zero of $\vect g$. If all 16 control values of
+$g_1$ or of $g_2$ have the same sign, there is none (\fig{planes}).
+
+\subsubsection{The Krawczyk test}\label{sec:krawczyk}
+
+\begin{figure}[t]
+\centering\includegraphics[width=\columnwidth]{krawczyk.pdf}
+\caption{The Krawczyk test on three cells of the teapot's body. The rectangle $K$ contains every zero that lies in the cell $X$. Inside $X$ it proves exactly one, outside none.}
+\label{fig:krawczyk}
+\end{figure}
+
+One step of Newton's method maps the middle $\vect c$ of a cell $X$ to $\vect c-Y\vect g(\vect c)$, with $Y=J(\vect c)^{-1}$ the inverse of the Jacobian of $\vect g$. The Krawczyk operator~\cite{krawczyk1969,moore1977,toth1985} does so for the whole
+cell:
+\begin{equation}
+K(X)=\vect c-Y\vect g(\vect c)+\bigl(I-Y\,J(X)\bigr)(X-\vect c),
+\label{eq:krawczyk}
+\end{equation}
+where $J(X)$ is an interval matrix with all Jacobians in $X$. We take it from the smallest and largest control values of the derivatives. $K(X)$ is a rectangle with the Newton point in its middle, the larger the more the slopes vary (\fig{krawczyk}). Every zero in $X$ also lies in $K(X)$, so
+if the two are disjoint, there is none. If $K(X)$ lies inside $X$, there is exactly one. The tile test~\eqref{eq:one} is the same statement with $\beta$ in place of the interval matrix.
+
+\subsubsection{Halving, and where not to}
+
+\begin{figure}[t]
+\centering\includegraphics[width=\columnwidth]{pole.pdf}
+\caption{(a)~A narrow patch whose side $u=0$ is one point, and a line that passes it at a distance of $\ten{-5}$. (b)~Always halving the longer side takes 3{,}853 sub-cells, (c)~our rule 215, for the same crossing (orange: the sub-cell that holds it; blue: proven
+empty by the Krawczyk test; grey: by the signs; logarithmic $u$ axis).}
+\label{fig:pole}
+\end{figure}
+
+A cell that neither test settles is cut into halves, which are searched in turn. Three rules came from lost rays:
+
+\emph{Across the side that matters.} At a pole, one side of the patch is drawn together into a point, as at the top of a sphere made of patches. Beside it $\vect g$ hardly changes along one parameter, and cuts across that parameter tell nothing. We halve the longer side of a sub-cell, unless $\vect g$ changes more than 64 times as much across the other side (\fig{pole}). Values from 16 to 256 work about equally well. For rays through a pole this cut the time from about 450 to about 40 microseconds, compared with cutting into quarters.
+
+\emph{Largest first.} The sub-cells are searched level by level. When we went depth first, a pole that the ray just missed used up all the permitted cuts, and a crossing elsewhere in the same cell was never looked at.
+
+\emph{An end.} A ray that touches the surface along a curve could be cut forever. We stop at sub-cells whose longer side is below $\ten{-7}$, or after 12{,}288 sub-cells in one cell; what is then still undecided becomes an estimate, and Newton's method decides.
+
+% ---------------------------------------------------------------------------------------------------------------------------------
+\section{Where Exactly Is the Crossing?}\label{sec:newton}
+
+\begin{figure}[t]
+\centering\includegraphics[width=\columnwidth]{newton.pdf}
+\caption{Two rays that a plain Newton iteration loses. (a)~The whole first step leads farther from the ray, a quarter of it nearer. (b)~The whole step leads far outside the patch. A step along the border it crosses reaches the crossing's neighbourhood
+at once.}
+\label{fig:newton}
+\end{figure}
+
+Each estimate is refined on the original patch, not on the cell, by Newton's method for the three unknowns of~\eqref{eq:crossing}. An estimate from a grown cell may lie outside the patch; it is moved into the patch first, and the rule for acceptance below decides. The first $t$ is that of the ray's point nearest to $\vect S(u,v)$. With the gap $\vect r=\vect S(u,v)-\vect o-t\,\vect d$, a step solves
+\begin{equation}
+\bigl[\,\vect S_u\ \ \vect S_v\ \ {-\vect d}\,\bigr]\,(\Delta u,\Delta v,\Delta t)^{\mathsf T}=\vect r
+\label{eq:newton}
+\end{equation}
+and subtracts the solution. For this the patch is written once as a polynomial in powers of $u$ and $v$, whose value and slopes Horner's rule gives, for four coefficients at a time; this saved 5 to 11\,\% of the instructions. The method converges quickly from most estimates. Two additions handle the others (\fig{newton}).
+
+\paragraph{Shorter steps.} A step is accepted only if it makes the gap smaller. Where a surface folds back over itself, a whole step can lead too far. Then we try a quarter and a sixteenth of it.
+
+\paragraph{A step along the border.} After every step $(u,v)$ is moved back into the patch. If the ray almost touches the surface at a point of its border, the step can lead far outside, and the point it is moved back to lies beside the ray. If no part of the step helps, we put the point on the border that was crossed and solve again for the one parameter
+along the border and $t$. To report a miss instead would lose real crossings.
+
+\paragraph{Acceptance.} The iteration ends when the gap is below $\ten{-12}$, when nothing makes it smaller, or after 32 steps. The crossing counts only if each component of the gap is below $\ten{-9}$, plus $\ten{-14}$ times the size of the coordinates, and the gap is also below $\ten{-5}$ times the diagonal of the patch. The second
+condition matters only for tiny patches. So a wrong estimate costs time but gives no false hit.
+
+On \emph{teatime}, the scene of \fig{teaser}, a path of 2.6 rays on average reaches 6.1 flat cells and starts 3.9 refinements with 5.9 steps in total; on \emph{ch12}, 2.5 rays reach 3.1 cells and start 1.7 refinements with 3.5 steps.
+
+% ---------------------------------------------------------------------------------------------------------------------------------
+\section{Living with Rounding}\label{sec:rounding}
+
+The arguments of the last three sections hold for real numbers. The program computes in double precision and does not round intervals outward. Instead, each test has a margin (what we know about the margins is said in \sect{limits}). This section describes the three places where that needed care.
+
+\subsection{Seams and margins}\label{sec:seams}
+
+\begin{figure}[t]
+\centering\includegraphics[width=\columnwidth]{seam.pdf}
+\caption{The seam between two patches of the teapot. (b)~1{,}500 rays aimed at the common border: how far beyond the border of each patch a Newton iteration ends that may leave the patch, in units of $2^{-53}$. In the shaded quarter both patches would report a miss.}
+\label{fig:seam}
+\end{figure}
+
+A ray through the common border of two patches meets both at a parameter of exactly 0 or 1. Rounding moves the result by a few units in the last place, and in 6\,\% of the cases of \fig{seam} it lands outside \emph{both} patches. If both then report a miss, the ray slips through the surface. The iteration of \sect{newton} closes the seam, since it never leaves the patch: both patches find a crossing on the border.
+
+The search before it must not drop such a ray either. Every box is widened by a millionth of its diagonal and a small constant, the boxes of the scene tree also by $\ten{-9}$ of their coordinates. The sign test on the control values allows for an error of
+\begin{equation}
+\ten{-13}(1+\text{distance})+\ten{-15}\cdot\text{coordinates},
+\label{eq:pad}
+\end{equation}
+where the first term grows with the distance of the patch from the ray's origin. The second was missing at first: of 24{,}000 rays aimed at a common border at coordinates of $\ten{6}$ and $\ten{9}$, 865 slipped through without it and none with it. The Krawczyk test calls a cell empty only if $K$ misses it by more than $\ten{-6}$ of its width plus
+the error~\eqref{eq:pad} carried through $Y$. The second part matters where the patch is thin, or far away for its size: there the rounding can exceed a millionth of the width of a small sub-cell.
+
+\subsection{Where a new ray starts to look}\label{sec:start}
+
+\begin{figure}[t]
+\centering\includegraphics[width=\columnwidth]{start.pdf}
+\caption{(a)~Without a lower limit on $t$, crossings of a ray with the patch it leaves fall into two groups, false ones that are due to rounding, and real ones. Lengths are relative to the scale of the copy or to the coordinates (about 0.6 million bounces on 11 scenes). Black: our limits. (b)~A scene of size $\ten{-4}$
+with a fixed limit: everything nearer than the limit is skipped, so the glass ball is wrong and shadows near the objects are missing. (c)~The same with the relative limit.}
+\label{fig:start}
+\end{figure}
+
+A ray that leaves a surface must not hit it again because of rounding. The usual remedy is a small $t_{\min}$, and its choice depends on the scene, as \citet{dammertz2006} note; \citet{wachter2019} describe an offset of the origin instead. We used $t_{\min}=0.001$ at first. It spoiled small scenes (\fig{start}b), and even in ordinary ones it cut holes into things near a camera
+that looks at a far point, because $t$ counts lengths of $\vect d$.
+
+Measured without any limit, false and real crossings are separated by a gap of several orders of magnitude, if distances are compared with the right lengths (\fig{start}a). The limit is placed in that gap:
+\begin{equation}
+t_{\min}=\frac{\ten{-8}\,\sigma+\ten{-10}\sqrt{|\vect o|^2+|\vect m|^2+|\vect p|^2}}{|\vect d|},
+\label{eq:tmin}
+\end{equation}
+where $\sigma$ is the scale of the copy (0 for a sphere; 1, with $\vect m=0$, for an object whose patches are stored in world coordinates), $\vect m$ its centre, $\vect p$ the point the ray leaves, and $\vect o$ the origin of the ray that arrived there. Camera rays have no limit. The same scene at sizes from $\ten{-6}$ to $\ten{9}$ then differs from its picture at size 1 by at most 0.1 of 255 (root mean square), against 28 at size $\ten{-6}$ with
+the fixed limit; another random seed gives 2.3.
+
+A ray that leaves \emph{almost along} the surface stays within Newton's $\ten{-12}$ of it for longer than this limit. Crossings nearer than $1000\,t_{\min}$ are therefore refined until the gap stops shrinking.
+
+\subsection{Leaving a sphere}\label{sec:sphere}
+
+\begin{figure}[t]
+\centering\includegraphics[width=\columnwidth]{sphere.pdf}
+\caption{(a)~A ray that starts on a sphere leaves it at twice the way to the point nearest to the centre. (b)~The largest $t$ at which the quadratic formula sees the starting point itself as a hit, by radius, in our experiment.}
+\label{fig:sphere}
+\end{figure}
+
+Spheres are intersected with the usual quadratic formula, which subtracts the square of the radius from the square of a distance. For the large spheres that serve as ground this error is large enough to turn the starting point into a hit (\fig{sphere}b). But if a ray is known to start on the sphere with centre $\vect m$, no quadratic is
+needed. The other crossing is at
+\begin{equation}
+t=2\,\frac{(\vect m-\vect o)\cdot\vect d}{\vect d\cdot\vect d}
+\label{eq:sphere}
+\end{equation}
+if this is positive, and otherwise there is none. No tolerance is involved.
+
+% ---------------------------------------------------------------------------------------------------------------------------------
+\section{From Crossings to Light}\label{sec:light}
+
+The renderer solves the rendering equation~\cite{kajiya1986} by following paths from the camera. At each crossing the material absorbs the ray or sends one ray on. A path ends in the sky, on a glowing object, by absorption, or after a set number of bounces (50 unless the user says otherwise).
+
+\subsection{Camera and sky}
+
+A camera ray starts at a random point of a round lens and passes through a random point of the pixel, which lies in the plane that is in focus. Things nearer or farther are blurred, as with a real
+lens~\cite{cook1984}; a lens of size zero makes everything sharp. A ray that hits nothing sees the sky. Its colour depends only on the height of the direction and runs linearly between two to eight given colours.
+
+\subsection{Random numbers that share the work}\label{sec:numbers}
+
+\begin{figure*}[t]
+\centering\includegraphics[width=\textwidth]{numbers.pdf}
+\caption{(a)~Independent pairs leave gaps (grey) and clusters (orange) in a grid of 64 cells. (b)~The renderer's pairs fill every cell exactly once, and do so for every division into 64 equal boxes of the form $2^{-k}\by2^{k-6}$. (c)~Root-mean-square error of the mean of a smooth function (200 runs).
+(d)~Faint paths: the chance to go on, and the light the path then carries.}
+\label{fig:numbers}
+\end{figure*}
+
+A path uses random numbers in pairs: for the place in the pixel, the lens, the direction of each bounce. All samples of a pixel take the same pair from an Owen-scrambled~\cite{owen1995} Sobol sequence~\cite{sobol1967}, so they divide the square evenly among themselves (\fig{numbers}). We follow the hash-based method of \citet{burley2020}, which builds on the hash of \citet{laine2011}, with the
+constants of \citet{vegdahl2021}. Each pixel and each pair has its own scramble and its own order of the samples. Each bounce begins at a fixed pair, whatever the earlier bounces used, so that like is compared with like. Nothing is stored; every number is computed from the seed, the pixel, the sample and the pair.
+
+\subsection{Ending faint paths}\label{sec:faint}
+
+A path that carries little light costs as much as a bright one. When the largest colour channel $\ell$ of the light it carries falls below $1/16$, the path goes on with probability $16\,\ell$ and then carries $1/16$ (\fig{numbers}d). This is Russian roulette~\cite{arvo1990}: the mean is unchanged.
+
+\subsection{Aiming at lamps}
+
+\begin{figure}[t]
+\centering\includegraphics[width=\columnwidth]{lamps.pdf}
+\caption{(a)~From a matte point, a direction is drawn from the cosine lobe or towards a lamp, which is a ball or a box. (b),(c)~The same detail with 16 samples per pixel, without and with aiming.}
+\label{fig:lamps}
+\end{figure}
+
+A small lamp is rarely hit by a random direction, and the few hits show as bright grain. Therefore a part $\alpha$ of the rays that leave a matte point is aimed at the lamps (\fig{lamps}). Every direction $\omega$, however it was chosen, is weighted by its density under both strategies together,
+\begin{equation}
+w(\omega)=\frac{p_{\mathrm m}(\omega)}{(1-\alpha)\,p_{\mathrm m}(\omega)+\alpha\,p_{\mathrm a}(\omega)},
+\label{eq:mis}
+\end{equation}
+which is multiple importance sampling~\cite{veach1995}. No separate shadow ray is traced. The weight of the last direction is left out when a coin decides about a faint path (\sect{faint}). For a ray aimed at a small lamp it is tiny, but the lamp is all the brighter; counting it would end nearly all of those rays, and the aiming would be in vain. The part is $\alpha=\min\bigl(\frac12,\,L/(L+\pi\bar s)\bigr)$, with $L$ an estimate of the light that the lamps send to the point and $\bar s$ the mean light of the sky, so a scene under a bright sky wastes few rays.
+
+A target is a ball, sampled uniformly over its cone of directions, or the box around a glowing object along the object's axes, sampled uniformly over its surface. If the object fills its box badly, rays are wasted. A line meets a box in two points, where it enters and where it leaves; $p_{\mathrm a}$ counts both. Of several targets one is chosen by chance, with odds in proportion to the light that it is estimated to send to the point; $p_{\mathrm a}$ is the sum of the densities of all targets, each weighted by its odds. The 16 strongest lamps are targets, others are hit by chance. A ray inside glass is not aimed, because the glass
+would bend it away from its target on the way out.
+
+\subsection{Matte, metal and glass}
+
+\begin{figure*}[t]
+\centering\includegraphics[width=\textwidth]{glass.pdf}
+\caption{Rough and dusty glass. (a)~Each ray meets a randomly tilted face with normal $\vect m$. (b)~How the tilts are distributed: half of the faces tilt less than the angle whose tangent is the parameter \emph{fuzz} (dots). (c)~Dust scatters a part $q$ of the light before it reaches the glass. Below: four glass balls; the dust
+follows a checker pattern with $q=0.1$ and $1$ (256 samples).}
+\label{fig:glass}
+\end{figure*}
+
+A matte surface follows Lambert's cosine law. Metal mirrors; for a blur, a random point of a small ball is added to the mirrored direction, and a ray that this turns into the metal is absorbed~\cite{shirley2025}. Clear glass mirrors or refracts by chance, with the odds given by Fresnel's equations. Two additions were made for the skin of fruit (\fig{glass}):
+
+\emph{Rough glass} mirrors and refracts at the normal of a randomly tilted tiny face. The tilts follow the distribution of \citet{trowbridge1975}, known as GGX from \citet{walter2007}. Our model is simpler than theirs: faces do not shadow or mask one another, and a ray that a face would send to the wrong side of the surface is mirrored back. No light is lost,
+but the reflection is not exactly theirs.
+
+\emph{Dust} is a texture that gives the probability $q$ that light from outside meets a white grain. Then it leaves as from a matte surface, also towards the lamps; otherwise it meets the glass. The bloom on the plums of \fig{teaser} is made this way.
+
+\subsection{Patterns and bumps}
+
+\begin{figure*}[t]
+\centering\includegraphics[width=\textwidth]{texture.pdf}
+\caption{One teapot, six looks. (a),(b)~A bump tilts the normals; the outline stays as smooth as it was. (c)~The height is a function of space; only its slope is used. (d)~A checker of cubes, cut by the surface. (e)~A checker in the parameters of each patch. (f)~Marble.
+(g)~A picture, wound round by angle and height. The table wears a photograph laid flat, in tiles.}
+\label{fig:texture}
+\end{figure*}
+
+A texture gives the colour at a crossing (\fig{texture}). \emph{Solid} patterns are functions of the point in space~\cite{perlin1985,peachey1985}, so the object looks carved from them: a checker of cubes, and marble, a sine wave along
+one axis that is shifted by turbulence, the absolute value of a sum of seven octaves of Perlin's gradient noise. The point is taken in the world or in the object's own space, where it is not yet scaled, turned and moved; in the second case the pattern goes along with the
+object. Another checker follows the parameters $(u,v)$ of each patch. \emph{Pictures} are wound round the object, by longitude and latitude on a sphere and by angle and height on anything else, laid flat in tiles, or projected
+on a given plane. The colour is blended from the four nearest pixels.
+
+A \emph{bump}~\cite{blinn1978} makes a surface look rough without moving it. A height $h$, which is turbulence or the brightness of a picture, tilts the normal against its slope along the surface,
+\begin{equation}
+\vect n'\ \sim\ \vect n-k\,\bigl(\nabla h-(\nabla h\cdot\vect n)\,\vect n\bigr),
+\label{eq:bump}
+\end{equation}
+where $k$ is the strength and $\nabla h$ comes from differences over $\pm\ten{-3}$. Only the light on the surface changes, not its outline. A ray that the tilted normal would send into the surface is mirrored back out. Glass shows neither textures nor bumps.
+
+In \fig{teaser} the hammer marks of the copper pot and the grain of the sugar are bumps. The pores of the oranges are not: they are dents in the 4{,}704 patches of each orange, and only the colour comes from a picture.
+
+\subsection{Colour}
+
+\begin{figure}[t]
+\centering\includegraphics[width=\columnwidth]{colour.pdf}
+\caption{Three corrections; solid lines show what the renderer does now, dashed ones what it did before. (a)~The byte for a given light. (b)~The light a matte surface scatters by direction. (c)~The mirrored part at glass of index 1.5.}
+\label{fig:colour}
+\end{figure}
+
+The computation is in linear light. Pictures are decoded from sRGB~\cite{srgb} before their pixels are blended, and the final picture is encoded in sRGB. The tutorial that the renderer began with uses shortcuts that show when compared with formulas (\fig{colour}): a square root in place of sRGB (up to 10 of 255 off), and Schlick's
+approximation~\cite{schlick1994} (7.0\,\% instead of 8.9\,\% for index 1.5 at $60^\circ$). An early version of the program also scattered matte light by the cube of the cosine.
+
+% ---------------------------------------------------------------------------------------------------------------------------------
+\section{The Program, in Rattle}\label{sec:program}
+
+The renderer has 10{,}000 lines in 55 source files and uses no library but the one that comes with the language.
+
+\begin{table*}[t]
+\centering\small
+\caption{Features of Rattle that the renderer uses. Counts are from the sources; ``not measured'' is said where we have no number.}\label{tab:used}
+\setlength{\tabcolsep}{5pt}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{.19\textwidth}>{\raggedright\arraybackslash}p{.24\textwidth}>{\raggedright\arraybackslash}p{.51\textwidth}@{}}
+\toprule
+feature & where & why, and what it does\\
+\midrule
+\multicolumn{3}{@{}l}{\emph{Rules of the language}}\\
+Rust dialect & all files & Overflow and bad indices need no proof, and the ordinary Rust compiler can build the sources after a few text replacements. Without the dialect line the build stops with 199 errors.\\
+ownership and lending & everywhere; \texttt{Arc} for textures used by several materials & All threads read one scene without copies or locks. Not measured.\\
+explicit \texttt{Drop} & 16 types, most in file readers, that own text or lists & A value of a Rattle type may not simply be forgotten unless its type says so. Without the mark, a checked build of one module failed with 11 errors.\\
+\multicolumn{3}{@{}l}{\emph{Ways to express things}}\\
+enums and pattern matching & 24 enums: materials, textures, lamp targets, tree nodes, scene values & Each case holds only what it needs, and the compiler reports a forgotten case. Not measured.\\
+\texttt{Result}, \texttt{Option} and \texttt{?} & file readers, command line & A bad file ends in a message. A panic would end the program at once; it cannot be caught.\\
+generics, closures, iterators & thread pool, nearest crossing, search, scene set-up & The same code keeps the nearest crossing within a patch and in the whole scene. Some inner loops use plain \texttt{for}, since \texttt{map} on arrays is not inlined.\\
+operators for own types & vectors of 3 numbers and of $3\by4$ numbers & Code reads like the formulas in this article, and is not slower: 49 to 57\,ms against 55 to 63\,ms for arrays and loops in one small test (emulated).\\
+\addlinespace[6pt]
+\multicolumn{3}{@{}l}{\emph{The machine}}\\
+native threads, atomics & thread pool (\fig{pool}) & One shared counter hands out the work. Speed-up not measured.\\
+portable SIMD & four boxes at once (\sect{tree}); points of a patch (\sect{newton}) & 4 numbers of 64 bits fill an AVX2 register. For the gain see \sect{newton} and \sect{cost}.\\
+fused multiply-add & own elementary functions & It makes the products inside our sine and cosine exact (\sect{bits}).\\
+wrapping arithmetic & random numbers, hashes, JPEG reader & Overflow is wanted here; ordinary addition would stop the program.\\
+\addlinespace[6pt]
+\multicolumn{3}{@{}l}{\emph{Library and tools}}\\
+files, maps, clock & edges of the program & The readers for scenes, models and JPEG and the PNG writer are our own.\\
+built-in tests & 21 tests in 9 files & They sit beside the code that they test.\\
+highest optimisation level & every build that is timed & 5.9 instead of 12.1 seconds for \emph{ch12} (early version, 32 threads).\\
+inlining marks & 8 functions & A ``never inline'' mark on the main path cost up to 9\,\%. Two are kept: one avoids a fault of an emulator, one keeps a rarely used part of the sine out of the way.\\
+automatic safety proof & whole program & See \sect{proof}.\\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\begin{table*}[t]
+\centering\small
+\caption{Features of Rattle that the renderer does not use. ``Not needed'' means that nothing in the program called for it; we did not measure it.}\label{tab:unused}
+\setlength{\tabcolsep}{5pt}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{.27\textwidth}>{\raggedright\arraybackslash}p{.67\textwidth}@{}}
+\toprule
+feature & why not\\
+\midrule
+\multicolumn{2}{@{}l}{\emph{Proof}}\\
+contracts and proofs by hand & Memory safety needs none of them here, and the ordinary Rust compiler, with which we also build, does not know them. For a use they could have, see \sect{limits}.\\
+proof that nothing panics & Tried. The automatic proof leaves goals open in 100 of about 630 functions, 30 of them in the JPEG reader; each would need a proof by hand.\\
+values that must be used up & Not needed. All our types can be copied or dropped.\\
+unsafe code, assembly, foreign functions & Unsafe code needs proofs of its own, and no theorem covers an executable that calls foreign code. Safe code was enough.\\
+\multicolumn{2}{@{}l}{\emph{Ways to express things}}\\
+trait objects (\texttt{dyn}) & The kinds of material, texture and shape are a closed list, which an enum expresses. Not measured.\\
+macros of our own & Not needed.\\
+shared mutable state: \texttt{Cell}, \texttt{Mutex}, channels, statics & Not needed. Threads share only what they read and one counter.\\
+\texttt{async} and pinning & Not needed. The program computes and waits for nothing.\\
+\addlinespace[6pt]
+\multicolumn{2}{@{}l}{\emph{Speed}}\\
+SIMD with 8 numbers of 32 bits & Not tried.\\
+optimising all parts of the program as one & Not tried. Rattle's reference says it can make a program faster.\\
+SIMD in the fallback search; inlining by a recorded profile or by ``always inline'' marks & Measured and not kept (\tab{rejected}).\\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\subsection{What Rattle is}
+
+Rattle~\cite{rattle} is a language close to Rust. Every value has one owner, who can lend it to many readers or to one writer, and there are the same enums, generics, traits and closures. What Rattle adds is proof. Code can carry contracts, written for a proof assistant called AnTT, and a normal build of a program checks a proof that the program has no undefined behaviour,
+such as an access outside an array, down to the bytes of the executable. Executables run on Linux on x86-64 processors with AVX2. We used commit 3237c149.
+
+The language has two forms. In plain Rattle, every addition that might overflow, every index and every floating-point operation that might give ``not a number'' needs a proof. In its \emph{Rust dialect} the first two stop the program instead when they go wrong, and ``not a number'' is an ordinary value. The renderer is written in the dialect.
+
+\subsection{Why Rattle}\label{sec:why}
+
+The choice of language was itself an experiment. Rattle's authors expect that AI models will write most code and will help with its proofs, and see formal
+verification as a way to keep such code correct~\cite{rattle}. The author believes that languages designed for software development with AI are the next major milestone in the evolution
+of programming, and of computer science as a whole. The aim was to explore this idea in a project that is small but real and technically not trivial, instead of a synthetic benchmark or
+a proof of concept: how effective is such a language in practice, and does it have tangible advantages over languages made before the AI era? Behind this
+stands a wider question: does designing a language around AI-assisted development change the engineering process itself, from writing code and reasoning about it to
+debugging, correctness, maintenance and optimisation?
+
+One project cannot answer these questions, and we did not build the renderer a second time in another language to compare. What we can report is which features were useful and which were not needed
+(the next two subsections), and what the automatic proof did and did not give us (\sect{proof}).
+
+\subsection{Features we use}
+
+\begin{figure}[t]
+\footnotesize
+\begin{verbatim}
+let next = AtomicUsize::new(0);
+thread::scope(|scope| {
+  let handles: Vec<_> = (0..threads).map(|_|
+    scope.spawn(move || {
+      let mut worker = worker();
+      let mut done = Vec::new();
+      loop {
+        let job = next.fetch_add(1, Relaxed);
+        if job >= jobs { return done; }
+        done.push((job, run(&mut worker, job)));
+      }
+    })).collect();
+  for h in handles { all.push(h.join()); }
+});
+\end{verbatim}
+\caption{The thread pool, shortened. Each thread owns its \texttt{worker} and its list \texttt{done}; only the counter \texttt{next} is shared. The last line differs from Rust: \texttt{join} returns the value itself, because a panic in a thread ends the whole program. The results are then sorted by job number.}
+\label{fig:pool}
+\end{figure}
+
+\tab{used} lists what the program uses, and \fig{pool} shows several of the features together.
+
+\subsection{Features we do not use}
+
+\tab{unused} lists what it does not use. Some parts of Rust are missing from Rattle altogether, among them procedural macros, build scripts, unions and processor-specific intrinsics. The renderer does without them.
+
+\subsection{The same bits everywhere}\label{sec:bits}
+
+\begin{figure}[t]
+\centering\includegraphics[width=\columnwidth]{turn.pdf}
+\caption{Sine and cosine. The angle $x$ is the nearest multiple of $\pi/128$, whose values are tabulated, plus a rest $r$ that is small enough for a short series.}
+\label{fig:turn}
+\end{figure}
+
+Additions, multiplications, divisions and square roots in IEEE arithmetic give the same result on every conforming machine; the sine of the system library does not have to. The renderer therefore contains its own sine, cosine and arc tangent, written after LLVM's libc~\cite{llvmlibc} (\fig{turn}), and builds other functions on them. Of 4{,}000 results each for sine,
+cosine and arc tangent, all were the double nearest to the exact value. (We left out LLVM's second pass in 128-bit arithmetic, which made no difference in 54{,}000 results.) The order of operations is fixed, and the compiler does not fuse a multiplication and an addition into one step unless told to.
+
+As the random numbers are computed too (\sect{numbers}), a picture is reproducible bit for bit. The Rattle program on x86-64 and the same sources compiled by the ordinary Rust compiler for an ARM processor give identical images, and so do different numbers of threads. This is what made most tests possible: any change to a picture is a change to the program.
+
+\subsection{What is proved, and what is not}\label{sec:proof}
+
+Rattle proved in about 20 seconds that the source and the executable of the renderer have no undefined behaviour, whatever the input and the order of the threads. The proof needed no text from us. As a check of the checker, we planted an unchecked access past the end of an array; the proof failed at that line. The proved executable is as fast as the unproved one, needs the same memory and
+gives the same image.
+
+The statement has limits:
+\begin{itemize}\setlength{\itemsep}{1pt}\setlength{\parskip}{0pt}
+\item It does not say that the pictures are right. That rests on the tests of \sect{accuracy}.
+\item It does not say that the program ends well: a proved program may still panic, run out of memory or run forever.
+\item It rests on what Rattle trusts, such as the translation from source to its intermediate form and the model of the processor. Rattle is a research preview, states known holes and has had no security audit.
+\item It holds for the version it was run on, which is the one described here. Everyday builds are made without proofs and guarantee nothing, so the proof has to be repeated after every change.
+\end{itemize}
+
+% ---------------------------------------------------------------------------------------------------------------------------------
+\section{Evaluation}\label{sec:evaluation}
+
+\subsection{Setup}
+
+\begin{table}[t]
+\centering\small
+\caption{The scenes. Patches are counted once, however many bodies share them.}\label{tab:scenes}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+scene & bodies & spheres & patches & items\\
+\midrule
+\emph{teatime} (\fig{teaser}) & 29 & 11 & 11{,}938 & 126{,}195\\
+\emph{ch12}, random cups and balls & 124 & 65 & 58 & 51{,}937\\
+\emph{catalogue}, many materials & 14 & 11 & 148 & 5{,}803\\
+\emph{gallery}, seven teapots & 9 & 3 & 106 & 4{,}259\\
+\emph{everything} (\fig{everything}) & 18 & 3 & 345 & 4{,}791\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering\includegraphics[width=\columnwidth]{everything.jpg}
+\caption{The scene \emph{everything} puts many kinds of shapes, textures and materials into one picture.}
+\label{fig:everything}
+\end{figure}
+
+\tab{scenes} lists the scenes. Some experiments also use \emph{example}, a small scene with a box, a cylinder and a glowing bar on a large ball. Accuracy was measured on the current version, built as plain Rust on an Apple M5. For cost we report several experiments, each made when a part was changed. In each, \emph{before} means the version just before that change, so \textbf{ratios from different experiments must not be multiplied}. ``Xeon'' is a server with an Intel Xeon Platinum 8488C that runs the Rattle
+build, fully optimised. ``Per sample'' means that time or instructions were taken from two runs with different numbers of samples, so that loading the scene cancels.
+
+\subsection{Are the crossings right?}\label{sec:accuracy}
+
+\paragraph{Ground truth.} A second program answers the same question in another way. It halves every patch down to boxes of $\ten{-7}$, nearest box first, and then polishes the result. It shares neither trees nor tiles, search, or Newton iteration with the renderer; it does take the scene, the camera rays and the starts of bounces from it. A hit is \emph{missed}, \emph{wrong} (not the nearest)
+or \emph{spurious} (there is no crossing). Two hits count as equal if they differ by less than $\ten{-4}$ in world units plus $\ten{-6}\,t$. A ray is \emph{ambiguous} if it passes within about $\ten{-7}$ of the surface without a clean crossing.
+
+The checker is itself checked on planes, a parabolic sheet and spheres, whose crossings are known from formulas: 0 of 77{,}904 rays were wrong. With an error planted in it, 44{,}003 were.
+
+\begin{table}[t]
+\centering\small
+\caption{Hits against ground truth, current version.}\label{tab:truth}
+\begin{tabular}{@{}lrr@{}}
+\toprule
+ & 42 checks & 7 whole pictures\\
+\midrule
+rays & 33.7 million & 3{,}666{,}897\\
+\quad with a hit & 12{,}510{,}620 & 2{,}421{,}292\\
+missed, wrong or spurious & 0 & 0\\
+ambiguous & 3 & 12\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\tab{truth} gives the result. The 42 checks are 21 cases, each with camera rays and with rays that have bounced once. They include the scenes of \tab{scenes} except \emph{teatime}, single solids, damaged model files, and scenes with large coordinates or a distant camera. The whole pictures are all rays of small path-traced renders ($320\by180$, 4 samples) of all five scenes, \emph{example} and one more.
+
+\paragraph{The engine before.} The engine with one Newton iteration per chosen cell failed in three ways: it converged to a crossing that was not the nearest, it searched only some of the cells, and it lost rays on the seam between two patches.
+It had 70 missed, 122 wrong and 167 spurious hits in 28 such checks. Accepting crossings slightly outside a patch repaired only the seams (2, 122, 167). Starting from the middle and the corners of every cell took up to nine times the CPU time and still gave wrong hits. Searching for all crossings gave no error of
+any kind in these checks.
+
+\paragraph{Hard rays.} Random scenes contain few difficult rays, so we made them on purpose. \tab{hard} shows what the rules of Sections~\ref{sec:search} and~\ref{sec:newton} do for lines through two near points of a patch, for lines beside a pole, and for rays almost along the surface at a border. What is still lost touches the surface at an angle whose sine is below $\ten{-9}$, where the
+rounding of the ray itself decides whether it hits.
+
+\begin{table}[t]
+\centering\small
+\caption{Lost rays in sets of difficult rays. Rays within $\ten{-7}$ of the tangent plane are left out. The two halves of the table use different sets.}\label{tab:hard}
+\begin{tabular}{@{}lrr@{}}
+\toprule
+version of the search & random & pole\\
+ & (\,$\approx$400{,}000) & (56{,}000)\\
+\midrule
+quarters & 57 & 267\\
+halves, always the longer side & 7 & 706\\
+halves, factor 64, more cuts & 1 & 0\\
+\midrule
+ & random, new & border\\
+ & & (353{,}000)\\
+\midrule
+depth first, no border step & 35 & 526\\
+largest first, border step (now) & 0 & 0\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{White furnace.} A grey solid under a uniform white sky must have the same grey in every pixel and sample, 188 of 255 in our scenes. A darker pixel means that a ray hit something that is not there, a brighter one a hole. The test needs no reference picture. Before the crossings were checked against the surface, one such test had 143{,}729 wrong pixels.
+
+\paragraph{Light.} Materials and lamps are compared with formulas. Lamps of several shapes send the light they should to within 0.15\,\%. With and without aiming, the mean light of three scenes at 4{,}096 samples agrees to within 0.02\,\%.
+
+\paragraph{Pictures and messages.} What no formula covers, such as textures, model readers and error messages, is compared with saved results: 292 runs of the program, 73 of them pictures, must repeat bit for bit. This finds changes, not old mistakes. Until December 2026 every case was compared with the Java reference instead, and the first saved results passed that comparison
+except for intended corrections and new cases.
+
+\subsection{What does it cost?}\label{sec:cost}
+
+\begin{table}[t]
+\centering\small
+\caption{The current version, as plain Rust on an Apple M5, one thread, $320\by180$ pixels. Memory is the peak of a run with 5 samples and includes textures.}\label{tab:now}
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+ & instructions & instructions & peak\\
+scene & per path & to load & memory\\
+\midrule
+\emph{teatime} & 23{,}500 & $6.3\cdot\ten{9}$ & 150\,MB\\
+\emph{ch12} & 12{,}100 & $0.9\cdot\ten{9}$ & 29\,MB\\
+\emph{catalogue} & 13{,}700 & $2.6\cdot\ten{9}$ & 48\,MB\\
+\emph{gallery} & 8{,}500 & $0.5\cdot\ten{9}$ & 13\,MB\\
+\emph{everything} & 15{,}000 & $2.3\cdot\ten{9}$ & 60\,MB\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure*}[t]
+\centering\includegraphics[width=\textwidth]{costs.pdf}
+\caption{What changes in three places did; each panel has its own \emph{before}. (a)~Shapes of the trees: CPU time relative to the binary tree, and peak memory on \emph{ch12} with 8 threads (Xeon); in the row \emph{compact quadtrees} items lie three levels down. (b)~Tiles in front of the fallback search, together with two changes to Newton's method, relative to the search alone (Xeon). (c)~Noise with 64 samples, independent numbers (open circles) against scrambled Sobol pairs
+with early ends of faint paths (filled).}
+\label{fig:costs}
+\end{figure*}
+
+\tab{now} shows the present cost in instructions, which, unlike time, other programs on the same machine hardly disturb. \fig{costs} shows the effect of changes in three places.
+
+\emph{Trees} (\fig{costs}a). Testing four boxes at a time made \emph{ch12} 1.44 times and \emph{everything} 1.20 times as fast, but doubled the memory as long as the tree was binary. Four children per node and compact quadtrees took back the memory and more time. Items that lie two quadtree levels down are about as fast as items three levels down (0.742 and 0.738) at a third of the memory, 16 against 50\,MB.
+
+\emph{Tiles} (\fig{costs}b). Three changes were measured together: the tiles, the patch written in powers of $u$ and $v$ (\sect{newton}), and the end of Newton's method at a gap of $\ten{-12}$. The last one alone saved 5 to 10\,\% of the instructions in four scenes. Together they reduced CPU time per sample to 0.60 (\emph{teatime}) to 0.80 (\emph{everything}) of what it was. For \emph{teatime} this is from 0.234 to 0.141 seconds per sample at $320\by180$. Loading took longer, 0.66 instead of 0.54 seconds, and peak memory rose from 189 to 196\,MB.
+
+\emph{Numbers} (\fig{costs}c). Scrambled pairs and early ends reduce the noise in all five scenes measured (here \emph{example} stands in for \emph{teatime}). The work for equal noise, that is noise squared times instructions, fell to between 0.32 and 0.69.
+
+\emph{Robustness} was paid for in small steps. The relative start and the wider margins changed CPU time per sample by $-1$ to $+1$\,\%, halving and shorter steps by $+2$ to $+5$\,\%, and largest-first order, the border step and the sphere rule by $+1$ to $+2$\,\% (Xeon).
+
+\emph{Aiming and correct light} changed CPU time by $-9$ to $+16$\,\%. They lowered the noise of \emph{teatime} at 32 samples from 13.8 to 11.4 of 255 and that of \emph{example} from 3.2 to 1.6; that of \emph{catalogue} rose from 5.2 to 6.3, because its wood is now as dark as in the photograph. Leaving the weight of the last direction out of the coin lowered the noise of \emph{teatime} further, from 11.4 to 10.4, for 8\,\% more CPU time.
+
+\paragraph{Against the Java reference.} Before the tiles were added, \emph{everything} at $1600\by900$ and 128 samples took 480 seconds of CPU time and 1132\,MB in Java, whose engine is less exact, and 365 seconds and 125\,MB in this renderer, built as plain Rust (both on an Apple M5, 10 threads, other programs running). The Rattle build, emulated on the same machine, took 705 seconds and
+376\,MB.
+
+\subsection{What did not help}\label{sec:rejected}
+
+\begin{table*}[t]
+\centering\small
+\caption{Ideas that were measured and not kept. Factors are CPU time or instructions relative to the version that was kept; in the rows on dividing cells, on the tolerance and on SIMD, relative to the version before tiles; in the rows on light, to scrambled pairs without early ends.}\label{tab:rejected}
+\setlength{\tabcolsep}{5pt}
+\begin{tabular}{@{}lll@{}}
+\toprule
+idea & measured & why not\\
+\midrule
+\multicolumn{3}{@{}l}{\emph{Trees}}\\
+spheres around patches instead of boxes & wrong pictures & drops surfaces if a ray starts inside\\
+spheres tested as a list before the tree & 1.03 (16 spheres), 4.47 (4096) & slower, more code\\
+boxes in single precision, rounded outward & 1.05 to 1.10 & saves 4 to 11\,MB\\
+best split over all three axes & 1.00 to 1.05 & no better trees, slower to build\\
+nearest quarter of a patch first & 0.99 to 1.00 & no gain\\
+\multicolumn{3}{@{}l}{\emph{Cells}}\\
+tiles with 9 terms (biquadratic) & 1.20 to 1.35 at their best & slopes vary more, so fewer proofs\\
+tiles with 6 terms & 1.02 to 1.08 at their best & same; on \emph{teatime} over twice the memory\\
+undecided cells divided into new tiles & 0.91 to 1.06, against 0.55 to 0.76 & making a tile is expensive\\
+starting point of second order for Newton & 0.99 to 1.00 & no gain\\
+tolerance $2\cdot\ten{-3}$ or $5\cdot\ten{-4}$, not $\ten{-3}$ & $+0.02$ to $0.03$; $-0.01$ to $-0.02$ & slower; half as much set-up again\\
+SIMD in the search, before tiles & 0.84 to 0.90; Rattle build: no gain & tiles made the search rare\\
+\multicolumn{3}{@{}l}{\emph{Light} (work for equal noise)}\\
+more samples for noisy pixels & 0.99 to 1.01 & noisy pixels are also expensive; adds a bias\\
+one sequence over neighbouring pixels & 1.00 & no gain\\
+ending faint paths already from 1/8 of the light & 0.933, against 0.877 at 1/16 & noisier\\
+an extra random number to choose the strategy & noisier & samples no longer evenly spread\\
+\multicolumn{3}{@{}l}{\emph{Compiler}}\\
+
+inlining by a recorded profile & 0.970 and 0.975 & silently out of date when a function is renamed\\
+marks ``always inline'' on the same functions & 0.985 and 0.990 & small gain\\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\tab{rejected} lists ideas that looked promising and were measured. The most instructive one is the quadratic tile. A curved tile fits a larger cell, so there are fewer cells and fewer tests; but the proof of exactly one crossing depends on how much the slopes vary over the cell, not on how well the tile fits. On \emph{teatime}, undecided cells per path rose from 0.50 to between 0.98 and 2.70, and the
+renderer became slower. For this proof, small flat cells are the better choice.
+
+We did not try to improve the scene tree after it is built~\cite{bittner2013}. Walking it takes about a quarter of the time on \emph{ch12}.
+
+% ---------------------------------------------------------------------------------------------------------------------------------
+\section{Limitations}\label{sec:limits}
+
+\paragraph{The margins are not proved.} We say that a tile ``proves'' its answer, and in real arithmetic it does. That the margins of \sect{rounding} cover the rounding is supported by tests only. Contracts (\tab{unused}) would be the way to prove it; we have not tried.
+
+\paragraph{Shapes.} Bent, twisted and swept objects and the corners of rounded boxes are only as exact as \tab{shapes} says, and the program gives no warning.
+
+\paragraph{Limits of the tests.} The checker is a program by the same author, takes some of its input from the renderer, and has a tolerance that would hide small errors in position (\sect{accuracy}). The scenes are few, small by today's standards, and mostly our own; the measured gains need not carry over to others.
+
+\paragraph{No comparison with triangles.} We have not compared speed or memory with a triangle ray tracer on the same scenes, nor with other published patch intersectors. We expect a production triangle kernel to be faster per ray, but we have no measurement.
+
+\paragraph{Memory.} The method replaces the mesh by another preparation. A teapot at a scale of 1.9 is divided into 29{,}132 flat cells, each with a tile and a box, and their size depends on the object, not on the view.
+
+\paragraph{Scope.} Patches are bicubic and polynomial. Rational patches, trimming curves and subdivision surfaces are not supported, nor are moving objects. The renderer runs on the CPU only.
+
+% ---------------------------------------------------------------------------------------------------------------------------------
+\section{Conclusion}
+
+Direct ray tracing of B\'ezier patches need not choose between a fast iteration that sometimes finds the wrong crossing and a careful search that is slow. A parallelogram with two precomputed bounds decides 84 to 90\,\% of the cells in our scenes with a few products, and says so when it cannot; a careful search behind it then has to deal only with the rest. Most of the remaining effort went into rare rays: at
+poles, at folds, on borders, and at the start. Each kind needed its own remedy. A checker that shares no search code with the renderer was the tool that made them visible.
+
+Formal bounds on the rounding, rational patches and a fair comparison with triangles are the next steps we consider worthwhile.
+
+\section*{Use of AI Tools}
+Claude Code, an AI tool by Anthropic, was used for the ports to Java and to Rattle, for testing and optimising the renderer, and in writing this article. Rattle is made by the same company.
+
+\appendix
+\section{Constants}\label{sec:constants}
+
+\begin{table}[H]
+\centering\small
+\caption{The numbers built into the engine.}\label{tab:constants}
+\begin{tabular}{@{}p{.62\columnwidth}l@{}}
+\toprule
+quantity & value\\
+\midrule
+flatness $\tau_m$, at sizes from 0.4 to 2 & $\ten{-3}$\\
+largest depth of a quadtree (default) & 6\\
+quadtree levels from patch to item & 2\\
+bins of the tree builder & 16\\
+growth of a cell in the tile, each side & 0.2\\
+margin of the sign test, eq.~\eqref{eq:pad} & $\ten{-13},\ \ten{-15}$\\
+margin of the Krawczyk test & $\ten{-6}$ + rounding\\
+factor for halving the shorter side & 64\\
+longer side below which halving stops & $\ten{-7}$\\
+sub-cells per cell, at most & 12{,}288\\
+parts of a Newton step & $1,\ \frac14,\ \frac1{16}$\\
+Newton steps, at most & 32\\
+gap at which Newton stops & $\ten{-12}$\\
+gap accepted & $\ten{-9}+\ten{-14}\cdot$coord.\\
+start of a ray, eq.~\eqref{eq:tmin} & $\ten{-8},\ \ten{-10}$\\
+refined to the end if nearer than & $1000\,t_{\min}$\\
+faint path & $1/16$\\
+rays aimed at lamps, at most & $1/2$\\
+lamps that are targets, at most & 16\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\bibliographystyle{plainnat}
+\bibliography{references}
+
+\end{document}

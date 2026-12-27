@@ -1,0 +1,60 @@
+//! The sky: what a ray sees that hits nothing (`--sky` and a scene file's :sky).
+
+use crate::math::libm::clamp01;
+use crate::math::vec3::{v3, V3};
+
+/// One flat colour stop of a sky.
+#[derive(Clone, Copy)]
+pub struct SkyStop {
+    pub t: f64,
+    pub colour: V3,
+}
+
+/// The gradient from horizon to zenith over `band`, or piecewise linear through `stops` when there are any, times
+/// `intensity`.
+pub struct Sky {
+    pub horizon: V3,
+    pub zenith: V3,
+    pub intensity: f64,
+    /// where the gradient starts and ends; [0, 1] = the whole sky
+    pub band: [f64; 2],
+    pub stops: Vec<SkyStop>,
+}
+
+impl Sky {
+    /// The sky of `Ray Tracing in One Weekend`: white to light blue.
+    pub fn daylight() -> Sky {
+        Sky { horizon: V3::ONE, zenith: v3(0.5, 0.7, 1.0), intensity: 1.0, band: [0.0, 1.0], stops: Vec::new() }
+    }
+
+    /// The light from the sky, seen in this direction through `tint`.
+    pub fn light(&self, direction: V3, tint: V3) -> V3 {
+        self.shade(sky_param(direction), tint)
+    }
+
+    /// Its mean light over all directions (as much of a sphere lies between any two heights as far apart).
+    pub fn mean(&self) -> f64 {
+        (0..64).map(|k| self.shade((k as f64 + 0.5) / 64.0, V3::ONE).dot(V3::ONE) / 3.0).sum::<f64>() / 64.0
+    }
+
+    /// `tint` times the sky's colour at height t.
+    pub fn shade(&self, t: f64, tint: V3) -> V3 {
+        let (from, to, f) = if self.stops.is_empty() {
+            let [low, high] = self.band;
+            let f = if low > 0.0 || high < 1.0 { clamp01((t - low) / (high - low)) } else { t };
+            (self.horizon, self.zenith, f)
+        } else {
+            // the last stop at or below t, clamped to the ends
+            let stops = &self.stops;
+            let below = (1..stops.len().saturating_sub(1)).rev().find(|&i| t >= stops[i].t).unwrap_or(0);
+            let (low, high) = (stops[below], stops[below + 1]);
+            (low.colour, high.colour, clamp01((t - low.t) / (high.t - low.t)))
+        };
+        tint * (self.intensity * (from + f * (to - from)))
+    }
+}
+
+/// Where a missed ray meets the sky: 0 straight down, 1 straight up.
+pub fn sky_param(direction: V3) -> f64 {
+    0.5 * (direction.unit().y + 1.0)
+}

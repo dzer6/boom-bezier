@@ -1,0 +1,4 @@
+;; a flat square as (u - 11/16)^3, (v - 11/16)^3: at the middle of one cell both slopes are zero
+{:camera {:from [0.0 0.0 0.0032] :at [0.0 0.0 0] :vfov 40}
+ :materials {:m {:lambertian [1 1 1]}}
+ :objects [{:patches "still.bpt" :material :m}]}

@@ -1,0 +1,112 @@
+#![dialect(Rust)]
+
+//! src/math/libm.rt against exact values (tests/units/libm/gen.py): the largest error of each function in units in the last
+//! place, and the values at the ends of the ranges. usage: test-libm VALUES
+
+mod math {
+    pub mod aabb;
+    pub mod lanes;
+    pub mod libm;
+    pub mod placement;
+    pub mod ray;
+    pub mod rng;
+    pub mod sphere;
+    pub mod vec3;
+}
+
+use math::libm;
+
+const INF: f64 = f64::INFINITY;
+const PI: f64 = core::f64::consts::PI;
+const RECORD: usize = 48;
+
+/// Name and largest allowed error: half a unit is the nearest f64; tan, acos and power are made of a few rounded steps.
+const FUNCTIONS: [(&str, f64); 6] =
+    [("sin", 0.501), ("cos", 0.501), ("atan2", 0.501), ("tan", 2.5), ("acos", 2.5), ("power", 12.0)];
+
+fn value(function: usize, x: f64, y: f64) -> f64 {
+    match function {
+        0 => libm::sin(x),
+        1 => libm::sin_cos(x).1,
+        2 => libm::atan2(x, y),
+        3 => libm::tan(x),
+        4 => libm::acos(x),
+        _ => libm::power(x, y as u32),
+    }
+}
+
+/// The k-th number of a record.
+fn bits(record: &[u8], k: usize) -> u64 {
+    record[8 * k..8 * k + 8].iter().rev().fold(0, |v, &byte| (v << 8) | byte as u64)
+}
+
+fn accuracy(data: &[u8]) {
+    let mut found = [(0usize, 0usize, 0.0f64, 0.0f64); 6];   // values, not the nearest, largest error, its x
+    for record in data.chunks(RECORD) {
+        let number = |k: usize| f64::from_bits(bits(record, k));
+        let function = bits(record, 0) as usize;
+        let (x, near) = (number(1), number(3));
+        let got = value(function, x, number(2));
+        let error = (((got - near) - number(4)) / number(5)).abs();
+        let row = &mut found[function];
+        row.0 += 1;
+        if got != near {
+            row.1 += 1;
+        }
+        if !(error <= row.2) {
+            row.2 = error;
+            row.3 = x;
+        }
+    }
+    for ((name, most), (count, off, worst, x)) in FUNCTIONS.iter().zip(found) {
+        let verdict = if count > 0 && worst <= *most { "OK  " } else { "FAIL" };
+        println!("{} {:5} n {} not the nearest {} largest error {:.4} at {:?} (allowed {})", verdict, name, count, off, worst, x, most);
+    }
+}
+
+/// The same number, or both NaN; +0 and -0 differ.
+fn same(a: f64, b: f64) -> bool {
+    a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan())
+}
+
+fn ends() {
+    let angles = [
+        (0.0, 1.0, 0.0), (-0.0, 1.0, -0.0), (0.0, -1.0, PI), (-0.0, -1.0, -PI), (0.0, 0.0, 0.0), (-0.0, 0.0, -0.0),
+        (0.0, -0.0, PI), (-0.0, -0.0, -PI), (1.0, 0.0, PI / 2.0), (-1.0, -0.0, -PI / 2.0), (INF, 1.0, PI / 2.0),
+        (1.0, INF, 0.0), (-1.0, INF, -0.0), (1.0, -INF, PI), (-1.0, -INF, -PI), (INF, INF, PI / 4.0),
+        (INF, -INF, 0.75 * PI), (-INF, -INF, -0.75 * PI), (f64::NAN, 1.0, f64::NAN), (1.0, f64::NAN, f64::NAN),
+        (5e-324, 1.0, 5e-324), (5e-324, 5e-324, PI / 4.0), (1.7e308, 1.7e308, PI / 4.0), (1.0, 5e-324, PI / 2.0),
+    ];
+    for (y, x, want) in angles {
+        let got = libm::atan2(y, x);
+        println!("{} atan2({:?}, {:?}) = {:?}", if same(got, want) { "OK  " } else { "FAIL" }, y, x, got);
+    }
+    for (x, sin, cos) in [
+        (0.0, 0.0, 1.0), (-0.0, -0.0, 1.0), (5e-324, 5e-324, 1.0), (INF, f64::NAN, f64::NAN), (-INF, f64::NAN, f64::NAN),
+        (f64::NAN, f64::NAN, f64::NAN),
+    ] {
+        let got = libm::sin_cos(x);
+        println!("{} sin_cos({:?}) = {:?}", if same(got.0, sin) && same(got.1, cos) { "OK  " } else { "FAIL" }, x, got);
+    }
+    for x in [1e13, -1e100, 1.7e308] {
+        let (sin, cos) = libm::sin_cos(x);
+        println!("{} sin_cos({:?}) is on the unit circle", if (sin * sin + cos * cos - 1.0).abs() < 1e-15 { "OK  " } else { "FAIL" }, x);
+    }
+    let others = [
+        ("acos(1)", libm::acos(1.0), 0.0), ("acos(-1)", libm::acos(-1.0), PI), ("acos(2)", libm::acos(2.0), f64::NAN),
+        ("power(0, 5)", libm::power(0.0, 5), 0.0), ("power(3, 0)", libm::power(3.0, 0), 1.0),
+        ("power(NaN, 5)", libm::power(f64::NAN, 5), f64::NAN), ("to_radians(180)", libm::to_radians(180.0), PI),
+    ];
+    for (name, got, want) in others {
+        println!("{} {} = {:?}", if same(got, want) { "OK  " } else { "FAIL" }, name, got);
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    match std::fs::read(&args[1]) {
+        Ok(data) => accuracy(&data),
+        Err(_) => println!("FAIL cannot read {}", args[1]),
+    }
+    ends();
+}

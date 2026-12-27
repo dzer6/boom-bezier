@@ -1,0 +1,159 @@
+//! --aov: what the primary rays hit, as raw files with a JSON description beside each: depth and object ids, or the
+//! normals. The --help text (usage.rt) describes the files.
+
+use crate::app::config::Config;
+use crate::io::error::Result;
+use crate::io::numbers::{double_str, fixed, float_str, millis};
+use crate::io::paths::{absolute, file_name, sibling, write_file};
+use crate::io::text::say;
+use crate::math::ray::Ray;
+use crate::math::vec3::v3;
+use crate::render::trace::Hit;
+use crate::scene::camera::Camera;
+
+/// The traced pass the files describe.
+pub struct Pass<'a> {
+    pub config: &'a Config,
+    pub scene: &'a str,
+    pub camera: &'a Camera,
+    pub rays: &'a [Ray],
+    pub hits: &'a [Option<Hit>],
+    pub nanos: u128,
+}
+
+const ORDER: &str = "row-major, y*width+x, row 0 = top of the image (same as the PNG)";
+const NORMAL_ORDER: &str = "row-major, y*width+x, 3 floats per pixel (x, y, z), row 0 = top of the image (same as the PNG)";
+const TRACER: &str = "nearest hit of one ray per pixel centre, no lens jitter";
+
+/// A pixel without a hit: a NaN with these bits.
+const NONE: f32 = f32::from_bits(0x7fc0_0000);
+
+impl Pass<'_> {
+    fn hit_count(&self) -> usize {
+        self.hits.iter().flatten().count()
+    }
+
+    /// Per pixel the depth of its hit along the view axis.
+    fn depths(&self) -> Vec<f32> {
+        let forward = self.camera.v.cross(self.camera.u);
+        self.hits.iter().map(|hit| hit.map_or(NONE, |hit| (hit.p - self.camera.origin).dot(forward) as f32)).collect()
+    }
+
+    /// Per pixel the normal of its hit in the camera's axes (x right, y down, z forward), turned to face the camera.
+    fn normals(&self) -> Vec<[f32; 3]> {
+        let (right, up) = (self.camera.u, self.camera.v);
+        let forward = up.cross(right);
+        self.hits.iter().zip(self.rays).map(|(hit, ray)| hit.map_or([NONE; 3], |Hit { n, .. }| {
+            let seen = v3(n.dot(right), -n.dot(up), n.dot(forward));
+            let facing = if n.dot(ray.dir) > 0.0 { -seen } else { seen };
+            facing.to_array().map(|x| x as f32)
+        })).collect()
+    }
+
+    /// PATH, STEM-ids.i32 and STEM.json.
+    pub fn write_depth(&self, path: &str) -> Result<()> {
+        let depths = self.depths();
+        let ids = self.hits.iter().map(|hit| hit.map_or(-1, |hit| hit.obj as i32));
+        let ids_name = format!("{}-ids.i32", stem(path));
+        write_file(path, &depths.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>())?;
+        write_file(&sibling(path, &ids_name), &ids.flat_map(i32::to_le_bytes).collect::<Vec<u8>>())?;
+        // (JSON has no infinity.) f32::min and max pass over the NaN of a pixel without a hit
+        let (min, max) = (depths.iter().copied().fold(f32::INFINITY, f32::min), depths.iter().copied().fold(f32::NEG_INFINITY, f32::max));
+        let bound = |x: f32| if x.is_finite() { float_str(x) } else { String::from("null") };
+        let json = self.write_json(path, |about| vec![
+            about.file, about.dtype, about.width, about.height,
+            text("order", ORDER),
+            ("min", bound(min)),
+            ("max", bound(max)),
+            text("meaning", "true z-depth along -w from the bezier tracer primary hit (distance from the eye projected on the view axis, scene units)"),
+            about.nan,
+            text("ids_file", &ids_name),
+            text("ids_dtype", "int32-little-endian"),
+            text("ids_meaning", "hit object index in the scene object list, -1 = none"),
+            about.tracer, about.scene, about.seed, about.hits, about.pixels, about.hit_fraction, about.compute_ms,
+        ])?;
+        self.report("depth", path, &json);
+        Ok(())
+    }
+
+    /// PATH and STEM.json.
+    pub fn write_normals(&self, path: &str) -> Result<()> {
+        write_file(path, &self.normals().iter().flatten().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>())?;
+        let json = self.write_json(path, |about| vec![
+            about.file, about.dtype,
+            ("channels", String::from("3")),
+            about.width, about.height,
+            text("order", NORMAL_ORDER),
+            text("frame", "OpenCV camera space: x right, y down, z forward (into the scene), unit length"),
+            text("meaning", "geometric shading normal at the bezier tracer primary hit, before bump mapping (the normal the renderer shades with)"),
+            text("facing", "flipped to face the camera: z < 0 for camera-facing surfaces"),
+            about.nan, about.tracer, about.scene, about.seed, about.hits, about.pixels, about.compute_ms,
+        ])?;
+        self.report("normal", path, &json);
+        Ok(())
+    }
+
+    /// Writes STEM.json beside `path`, its fields picked from the shared ones and the file's own; its path.
+    fn write_json(&self, path: &str, fields: impl FnOnce(Shared) -> Vec<Field>) -> Result<String> {
+        let (hits, pixels) = (self.hit_count(), self.hits.len());
+        let shared = Shared {
+            file: text("file", &file_name(path)),
+            dtype: text("dtype", "float32-little-endian"),
+            width: ("width", self.config.width.to_string()),
+            height: ("height", self.config.height.to_string()),
+            nan: text("nan", "no primary hit (sky)"),
+            tracer: text("tracer", TRACER),
+            scene: text("scene", self.scene),
+            seed: ("seed", self.config.seed.to_string()),
+            hits: ("hits", hits.to_string()),
+            pixels: ("pixels", pixels.to_string()),
+            hit_fraction: ("hit_fraction", double_str(hits as f64 / pixels as f64)),
+            compute_ms: ("compute_ms", double_str(self.nanos as f64 / 1e6)),
+        };
+        let lines: Vec<String> = fields(shared).iter().map(|(name, value)| format!("  \"{}\": {}", name, value)).collect();
+        let json = sibling(path, &format!("{}.json", stem(path)));
+        write_file(&json, format!("{{\n{}\n}}\n", lines.join(",\n")).as_bytes())?;
+        Ok(json)
+    }
+
+    fn report(&self, what: &str, path: &str, json: &str) {
+        let (hits, pixels) = (self.hit_count(), self.hits.len());
+        say(&format!("aov: {} {} hits={} of {} ({}) traced in {} ms json={}", what, absolute(path), hits, pixels,
+                 fixed(hits as f64 / pixels as f64, 4), millis(self.nanos), absolute(json)));
+    }
+}
+
+/// One `"name": value` line of a JSON file.
+type Field = (&'static str, String);
+
+/// The fields that both JSON files have.
+struct Shared {
+    file: Field,
+    dtype: Field,
+    width: Field,
+    height: Field,
+    nan: Field,
+    tracer: Field,
+    scene: Field,
+    seed: Field,
+    hits: Field,
+    pixels: Field,
+    hit_fraction: Field,
+    compute_ms: Field,
+}
+
+/// A field whose value is a string.
+fn text(name: &'static str, value: &str) -> Field {
+    let escaped: String = value.chars().map(|c| match c {
+        '"' | '\\' => format!("\\{}", c),
+        c if c < ' ' => format!("\\u{:04x}", c as u32),
+        c => String::from(c),
+    }).collect();
+    (name, format!("\"{}\"", escaped))
+}
+
+/// The file name of PATH.f32 without its extension.
+fn stem(path: &str) -> String {
+    let name = file_name(path);
+    name.strip_suffix(".f32").unwrap_or(&name).to_string()
+}

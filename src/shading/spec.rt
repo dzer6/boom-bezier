@@ -1,0 +1,190 @@
+//! The parsers of TARGET=SPEC strings: textures, bumps and emissive colours.
+
+use crate::io::error::{fail, Failure, Result};
+use crate::io::numbers::{parse_double, parse_int};
+use crate::math::vec3::{v3, V3};
+use crate::shading::bump::Bump;
+use crate::shading::image::{grid_image, TexImage};
+use crate::shading::texture::{Mapping, Texture};
+
+/// The most squares per side of a `grid` spec.
+const MAX_GRID: i32 = 1024;
+
+fn number(s: &str, what: &str) -> Result<f64> {
+    let x = parse_double(s).ok_or_else(|| Failure(format!("{} expects a number, got '{}'", what, s)))?;
+    if !x.is_finite() {
+        return fail(format!("{} must be finite, got {}", what, s));
+    }
+    Ok(x)
+}
+
+fn positive(s: &str, what: &str) -> Result<f64> {
+    let x = number(s, what)?;
+    if !(x > 0.0) {
+        return fail(format!("{} must be positive, got {}", what, s));
+    }
+    Ok(x)
+}
+
+fn strength(s: &str) -> Result<f64> {
+    let x = number(s, "STRENGTH")?;
+    if x < 0.0 {
+        return fail(format!("STRENGTH must be non-negative, got {}", s));
+    }
+    Ok(x)
+}
+
+fn tiles_at(p: &[&str], i: usize) -> Result<f64> {
+    p.get(i).map_or(Ok(1.0), |t| positive(t, "TILES"))
+}
+
+/// The `n` parts of A:B:.., the first not empty; the error shows the expected `shape`.
+fn parts<'a>(rest: &'a str, n: usize, shape: &str) -> Result<Vec<&'a str>> {
+    parts_range(rest, n, n, shape)
+}
+
+fn parts_range<'a>(rest: &'a str, min: usize, max: usize, shape: &str) -> Result<Vec<&'a str>> {
+    let p: Vec<&str> = rest.split(':').collect();
+    if p.len() < min || p.len() > max || p[0].is_empty() {
+        return fail(format!("expected {}", shape));
+    }
+    Ok(p)
+}
+
+/// R,G,B: three numbers, each checked by `ok` (whose failure names `what` and the component text), in order.
+fn rgb3(s: &str, shape_err: String, what: &str, ok: fn(f64) -> bool, range_err: &str) -> Result<V3> {
+    let &[r, g, b] = s.split(',').collect::<Vec<_>>().as_slice() else { return fail(shape_err) };
+    let channel = |text: &str| {
+        let x = number(text, what)?;
+        if ok(x) { Ok(x) } else { fail(format!("{} {}, got {}", what, range_err, text)) }
+    };
+    Ok(v3(channel(r)?, channel(g)?, channel(b)?))
+}
+
+fn colour(s: &str) -> Result<V3> {
+    rgb3(s, format!("colour must be R,G,B, got '{}'", s), "colour component", |x| !(x < 0.0 || x > 1.0), "must be in [0,1]")
+}
+
+fn grid_size(s: &str) -> Result<i32> {
+    let n = parse_int(s).ok_or_else(|| Failure(format!("grid expects an integer N, got '{}'", s)))? as i32;
+    if n < 1 || n > MAX_GRID {
+        return fail(format!("grid N must be in [1,{}], got {}", MAX_GRID, n));
+    }
+    Ok(n)
+}
+
+/// Image loader callback: PATH -> decoded image, or the error message.
+pub type Loader = fn(&str) -> Result<TexImage>;
+
+fn load(path: &str, loader: Loader) -> Result<TexImage> {
+    loader(path).map_err(|m| Failure(format!("cannot read image {}: {}", path, m)))
+}
+
+fn split_kind(spec: &str) -> (&str, &str) {
+    spec.split_once(':').unwrap_or((spec, ""))
+}
+
+/// The `-world` kinds use the world point, the others the object's own.
+fn mapping_of(kind: &str) -> Mapping {
+    if kind.ends_with("-world") { Mapping::World } else { Mapping::Object }
+}
+
+/// A --bump SPEC.
+pub fn parse_bump(spec: &str, loader: Loader) -> Result<Bump> {
+    // each branch checks its parts in this order: the first error is the one reported
+    let (kind, rest) = split_kind(spec);
+    match kind {
+        "noise" => {
+            let p = parts(rest, 2, "SCALE:STRENGTH")?;
+            let sc = positive(p[0], "SCALE")?;
+            Ok(Bump::noise(sc, strength(p[1])?))
+        }
+        "image" => {
+            let p = parts_range(rest, 2, 3, "PATH:STRENGTH[:TILES]")?;
+            let img = load(p[0], loader)?;
+            let st = strength(p[1])?;
+            Ok(Bump::image(img, st, tiles_at(&p, 2)?))
+        }
+        "image-world" => {
+            let p = parts(rest, 3, "PATH:STRENGTH:SIZE")?;
+            let img = load(p[0], loader)?;
+            let st = strength(p[1])?;
+            Ok(Bump::image_world(img, st, positive(p[2], "SIZE")?))
+        }
+        "grid" => {
+            let p = parts_range(rest, 2, 3, "N:STRENGTH[:TILES]")?;
+            let img = grid_image(grid_size(p[0])?);
+            let st = strength(p[1])?;
+            Ok(Bump::image(img, st, tiles_at(&p, 2)?))
+        }
+        _ => fail(format!("unknown bump kind '{}' (noise|image|image-world|grid)", kind)),
+    }
+}
+
+/// A --texture SPEC.
+pub fn parse_texture(spec: &str, loader: Loader) -> Result<Texture> {
+    let (kind, rest) = split_kind(spec);
+    match kind {
+        "checker" | "checker-world" => {
+            let p = parts(rest, 2, "SIZE:R,G,B")?;
+            let rgb = colour(p[1])?;
+            let sz = positive(p[0], "SIZE")?;
+            Ok(Texture::checker(sz, rgb, mapping_of(kind)))
+        }
+        "uvchecker" => {
+            let p = parts(rest, 2, "CELLS:R,G,B")?;
+            let rgb = colour(p[1])?;
+            let c = positive(p[0], "CELLS")?;
+            Ok(Texture::uv_checker(c, rgb))
+        }
+        "marble" | "marble-world" => {
+            let p = parts(rest, 1, "SCALE")?;
+            Ok(Texture::marble(positive(p[0], "SCALE")?, mapping_of(kind)))
+        }
+        "image" => {
+            if rest.is_empty() {
+                return fail("image needs a PATH");
+            }
+            // PATH[:TILES]: the last ':' splits off TILES only when what follows parses as a number
+            match rest.rsplit_once(':').filter(|(_, t)| parse_double(t).is_some()) {
+                None => Ok(Texture::image(load(rest, loader)?, 1.0)),
+                Some(("", _)) => fail("image needs a PATH"),
+                Some((path, t)) => {
+                    let tiles = positive(t, "TILES")?;
+                    Ok(Texture::image(load(path, loader)?, tiles))
+                }
+            }
+        }
+        "image-world" => match rest.rsplit_once(':') {
+            None => fail("expected PATH:SIZE"),
+            Some(("", _)) => fail("image-world needs a PATH"),
+            Some((path, t)) => {
+                let size = positive(t, "SIZE")?;
+                Ok(Texture::image_world(load(path, loader)?, size))
+            }
+        },
+        "grid" => {
+            let p: Vec<&str> = rest.split(':').collect();
+            if p.len() > 2 {
+                return fail("expected N[:TILES]");
+            }
+            let tiles = tiles_at(&p, 1)?;
+            Ok(Texture::image(grid_image(grid_size(p[0])?), tiles))
+        }
+        "grid-world" => {
+            let p = parts(rest, 2, "N:SIZE")?;
+            let img = grid_image(grid_size(p[0])?);
+            Ok(Texture::image_world(img, positive(p[1], "SIZE")?))
+        }
+        _ => fail(format!(
+            "unknown texture kind '{}' (checker|checker-world|uvchecker|marble|marble-world|image|image-world|grid|grid-world)",
+            kind
+        )),
+    }
+}
+
+/// An --emissive SPEC: R,G,B each finite and >= 0.
+pub fn parse_emissive(spec: &str) -> Result<V3> {
+    rgb3(spec, format!("emissive colour must be R,G,B, got '{}'", spec), "emissive colour component",
+         |x| x >= 0.0 && x <= f64::MAX, "must be a finite value >= 0")
+}

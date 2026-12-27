@@ -1,0 +1,324 @@
+//! Path tracing with the one engine (docs/engine-choices.md): the scene BVH, nearest child first, exact box gates
+//! down each patch's quadtree, and in every leaf the gates reach, every crossing of the ray (the leaf's tile proves most
+//! of them, roots::cell_roots isolates the rest, newton::root_near refines and checks each). The nearest crossing wins.
+
+use crate::bezier::counters::Counters;
+use crate::bezier::newton::{root_near, Root};
+use crate::bezier::roots::{cell_roots, project, Verdict};
+use crate::math::lanes::RayX4;
+use crate::math::ray::{Crossing, Nearest, Ray};
+use crate::math::rng::{PathNumbers, PixelSampler};
+use crate::math::vec3::V3;
+use crate::render::bvh::{Bvh, BvhItem, Walk};
+use crate::render::packed::{Cells, Packed, Surface};
+use crate::scene::camera::Camera;
+use crate::scene::world::Shape;
+use crate::shading::material::Outcome;
+use crate::shading::texture::{HitPoint, ObjectFrame};
+
+/// Where a ray looks for hits: behind t_min; and the sphere (an object) that it starts on, which it can only meet again at
+/// the other side.
+#[derive(Clone, Copy)]
+pub struct Start {
+    pub t_min: f64,
+    pub sphere: Option<usize>,
+}
+
+/// A ray that leaves a surface looks for its next hit from a little way on, or rounding would make it hit the surface it
+/// leaves: from CLEARANCE_SCALE times the scale of the copy it leaves (Newton's bounds are lengths in the copy's own
+/// space), and CLEARANCE_COORDINATES times the coordinates that went into its start.
+const CLEARANCE_SCALE: f64 = 1e-8;
+const CLEARANCE_COORDINATES: f64 = 1e-10;
+
+/// A path that carries less light than this ends by a coin: it goes on with the odds light / FAINT, and then carries
+/// FAINT, so the mean stays the same. The weight of the new direction is not counted: that of a ray aimed at a small lamp is
+/// tiny, but the lamp is all the brighter.
+const FAINT: f64 = 1.0 / 16.0;
+
+/// Traces rays through one scene: the scene, and one path's random numbers, scratch and counters.
+pub struct Tracer<'a> {
+    scene: &'a Packed,
+    tree: &'a Bvh,
+    pub rng: PathNumbers,
+    walk: Walk,
+    estimates: Vec<(f64, f64)>,
+    pending: Vec<(u32, f64)>,
+    pub count: Counters,
+}
+
+/// A hit in the world: the object, its material, the point and normal, and on a body the patch and its (u, v)
+/// (on a sphere u = v = 0 and patch = -1).
+#[derive(Clone, Copy)]
+pub struct Hit {
+    pub t: f64,
+    pub p: V3,
+    pub n: V3,
+    pub u: f64,
+    pub v: f64,
+    pub material: usize,
+    pub obj: usize,
+    pub patch: i64,
+}
+
+impl Crossing for Hit {
+    fn t(&self) -> f64 {
+        self.t
+    }
+}
+
+impl<'a> Tracer<'a> {
+    pub fn new(scene: &'a Packed, tree: &'a Bvh) -> Tracer<'a> {
+        Tracer { scene, tree, rng: PathNumbers::NONE, walk: Walk::new(), estimates: Vec::new(), pending: Vec::new(),
+                 count: Counters::default() }
+    }
+
+    /// The nearest hit in the world.
+    pub fn hit(&mut self, ray: &Ray, start: Start) -> Option<Hit> {
+        let tree = self.tree;
+        self.count.rays += 1;
+        let mut nearest = Nearest::within(f64::MAX);
+        self.walk.start(start.t_min);
+        let ray4 = RayX4::new(ray);
+        while let Some(item) = self.walk.next_item(tree, &ray4, start.t_min, nearest.reach) {
+            nearest.offer(self.hit_item(&item, ray, start, nearest.reach));
+        }
+        self.count.hits += nearest.found.is_some() as u64;
+        nearest.found
+    }
+
+    /// The nearest hit of one item.
+    fn hit_item(&mut self, item: &BvhItem, ray: &Ray, start: Start, t_max: f64) -> Option<Hit> {
+        let id = item.object as usize;
+        let object = &self.scene.objects[id];
+        let world_hit = |Root { t, u, v, n }: Root, patch: i64| {
+            Hit { t, p: ray.at(t), n, u, v, material: object.material, obj: id, patch }
+        };
+        match &object.shape {
+            Shape::Sphere(sphere) => {
+                self.count.spheres += 1;
+                let on_it = start.sphere == Some(id);
+                let t = if on_it { sphere.hit_from_it(ray) } else { sphere.hit(ray, start.t_min, t_max) }?;
+                Some(world_hit(Root { t, u: 0.0, v: 0.0, n: sphere.normal(ray.at(t)) }, -1))
+            }
+            Shape::Body(body) => {
+                self.count.parts += 1;
+                let root = self.hit_patch(item, &body.place.local_ray(ray), start.t_min, t_max)?;
+                Some(world_hit(root, item.patch as i64))
+            }
+        }
+    }
+
+    /// The nearest crossing with one part of a patch (the ray in the patch's own space): every flat cell the ray
+    /// reaches is searched for all its crossings.
+    fn hit_patch(&mut self, item: &BvhItem, ray: &Ray, t_min: f64, t_max: f64) -> Option<Root> {
+        let Surface { patch, powers, tolerance, .. } = &self.scene.surfaces[item.patch as usize];
+        let mut projected = None;
+        let mut nearest = Nearest::within(t_max);
+        let mut cells = Cells::of(self.scene, item.part, t_min, &mut self.pending);
+        let ray4 = RayX4::new(ray);
+        while let Some((cell, tile)) = cells.next_cell(&ray4, t_min, nearest.reach, &mut self.count) {
+            self.estimates.clear();
+            match tile.verdict(ray) {
+                Verdict::NoRoot => continue,
+                Verdict::OneRoot(s, t) => self.estimates.push(cell.at(s, t)),
+                Verdict::Unknown => cell_roots(projected.get_or_insert_with(|| project(patch, ray)), cell, &mut self.estimates),
+            }
+            self.count.estimates += self.estimates.len() as u64;
+            let reach = nearest.reach;
+            for &estimate in &self.estimates {
+                nearest.offer(root_near(powers, *tolerance, ray, estimate, t_min, reach, &mut self.count));
+            }
+        }
+        nearest.found
+    }
+}
+
+/// The hit as the shading code reads it.
+fn hit_point(scene: &Packed, hit: &Hit) -> HitPoint {
+    let frame = match &scene.objects[hit.obj].shape {
+        Shape::Sphere(sphere) => ObjectFrame::Sphere(*sphere),
+        Shape::Body(body) => ObjectFrame::Body(body.space),
+    };
+    HitPoint { p: hit.p, u: hit.u, v: hit.v, frame }
+}
+
+impl Start {
+    /// A camera ray sees everything in front of the lens.
+    pub const CAMERA: Start = Start { t_min: 0.0, sphere: None };
+
+    /// Of the ray that leaves in this direction from the `hit` of another ray, which came from `origin`.
+    pub fn leaving(scene: &Packed, origin: V3, hit: &Hit, direction: V3) -> Start {
+        let (centre, scale, sphere) = match &scene.objects[hit.obj].shape {
+            Shape::Sphere(sphere) => (sphere.center, 0.0, Some(hit.obj)),
+            Shape::Body(body) => (body.place.center, body.place.scale, None),
+        };
+        let coordinates = (origin.dot(origin) + centre.dot(centre) + hit.p.dot(hit.p)).sqrt();
+        Start { t_min: (CLEARANCE_SCALE * scale + CLEARANCE_COORDINATES * coordinates) / direction.length(), sphere }
+    }
+}
+
+/// The light of pixel (i, j), row 0 at the bottom: the sum of its samples, in order.
+pub fn pixel(tracer: &mut Tracer, camera: &Camera, sampler: &PixelSampler, i: usize, j: usize, max_depth: u32) -> V3 {
+    let mut sum = V3::ZERO;
+    for k in 0..sampler.samples {
+        let (numbers, s, t) = sampler.sample(i, j, k);
+        tracer.rng = numbers;
+        sum += path_sample(tracer, camera, s, t, max_depth);
+    }
+    sum
+}
+
+/// ch12 `color` with the recursion unrolled: the light that comes back along one camera ray through (s, t), after at
+/// most `max_depth` bounces.
+pub fn path_sample(tracer: &mut Tracer, camera: &Camera, s: f64, t: f64, max_depth: u32) -> V3 {
+    let scene = tracer.scene;
+    let mut ray = camera.ray(s, t, &mut tracer.rng);
+    let mut start = Start::CAMERA;
+    let mut throughput = V3::ONE;
+    let mut in_glass = false;
+    for bounce in 0..=max_depth {
+        tracer.rng.start_bounce(bounce);
+        let Some(hit) = tracer.hit(&ray, start) else {
+            return scene.sky.light(ray.dir, throughput);
+        };
+        let material = &scene.materials[hit.material];
+        // glass bends a ray on its way out, so that it would miss the lamp it is aimed at
+        let lamps = (!in_glass).then_some(&scene.lamps);
+        match material.scatter(&scene.perlin, lamps, ray.dir, &hit_point(scene, &hit), hit.n, &mut tracer.rng) {
+            Outcome::Emitted(light) => return throughput * light,
+            Outcome::Absorbed => return V3::ZERO,
+            Outcome::Scattered { direction, colour, weight } => {
+                throughput = throughput * colour;
+                if material.is_glass() {
+                    in_glass = direction.dot(hit.n) < 0.0;
+                }
+                let light = throughput.largest();
+                if light < FAINT {
+                    if tracer.rng.one() * FAINT >= light {
+                        return V3::ZERO;
+                    }
+                    throughput = throughput * (FAINT / light);
+                }
+                throughput = throughput * weight;
+                start = Start::leaving(scene, ray.origin, &hit, direction);
+                ray = Ray::new(hit.p, direction);
+            }
+        }
+    }
+    V3::ZERO
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bezier::patch::Patch;
+    use crate::math::placement::{ObjectSpace, Placement};
+    use crate::math::vec3::v3;
+    use crate::render::{bvh, packed};
+    use crate::scene::world::Scene;
+    use crate::shading::material::lambertian;
+    use crate::shading::sky::Sky;
+
+    /// Numbers in [-1, 1], the same on every run.
+    struct Numbers(u64);
+
+    impl Numbers {
+        fn one(&mut self) -> f64 {
+            self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (self.0 >> 32) as f64 / (1u64 << 31) as f64 - 1.0
+        }
+
+        fn point(&mut self) -> V3 {
+            v3(self.one(), self.one(), self.one())
+        }
+    }
+
+    /// The point and the two slopes of the patch at (u, v), straight from the definition.
+    fn surface(patch: &Patch, u: f64, v: f64) -> [V3; 3] {
+        let value = |t: f64| { let s = 1.0 - t; [s * s * s, 3.0 * s * s * t, 3.0 * s * t * t, t * t * t] };
+        let slope = |t: f64| { let s = 1.0 - t; [-3.0 * s * s, 3.0 * s * (s - 2.0 * t), 3.0 * t * (2.0 * s - t), 3.0 * t * t] };
+        [(value(u), value(v)), (slope(u), value(v)), (value(u), slope(v))].map(|(a, b)| patch.weighted(&a, &b))
+    }
+
+    /// Rays aimed at known points of two patches with a common border, wavy, stretched `thin` and `far` from the origin:
+    /// the points on the borders of patches and cells, some of the rays almost in the surface.
+    fn aimed_rays_hit(height: f64, thin: f64, far: f64, numbers: &mut Numbers) {
+        let waves: Vec<V3> = (0..28).map(|_| height * numbers.point()).collect();
+        let offset = far * numbers.point();
+        let control = |i: usize, j: usize| {
+            let p = v3(i as f64 / 3.0, j as f64 / 3.0, 0.0) + waves[4 * i + j];
+            v3(p.x, thin * p.y, p.z) + offset
+        };
+        let patches = [Patch::from_fn(control), Patch::from_fn(|i, j| control(i + 3, j))];
+        let mut scene = Scene::new();
+        let model = scene.add_model(patches.to_vec());
+        let space = ObjectSpace { center: V3::ZERO, scale: V3::ONE, axes: [v3(1.0, 0.0, 0.0), V3::Y, v3(0.0, 0.0, 1.0)] };
+        scene.add_body(model, Placement { center: V3::ZERO, scale: 1.0 }, space, lambertian(V3::ONE));
+        let packed = packed::pack(scene, Sky::daylight(), 7);
+        let tree = bvh::build(&packed);
+        let mut tracer = Tracer::new(&packed, &tree);
+        for k in 0..200 {
+            let (patch, snap) = (k % 2, [1.0, 2.0, 16.0, 1e6][k / 2 % 4]);
+            // (far from the origin, rounding can put a ray beside the outer border)
+            let inner = |x: f64| x.clamp(1e-12 * far, 1.0 - 1e-12 * far);
+            let [u, v] = [numbers.one(), numbers.one()].map(|x| ((0.5 + 0.5 * x) * snap).round() / snap);
+            let (u, v) = (if u == (1 - patch) as f64 { u } else { inner(u) }, inner(v));
+            let [point, along_u, along_v] = surface(&patches[patch], u, v);
+            let normal = along_u.cross(along_v).unit();
+            let grazing = if k % 3 == 0 { 0.05 } else { 1.0 };
+            let across = numbers.point();
+            let direction = (across - (1.0 - grazing) * across.dot(normal) * normal).unit();
+            if direction.dot(normal).abs() < 0.01 {
+                continue;
+            }
+            let ray = Ray::new(point - 3.0 * direction, direction);
+            let hit = tracer.hit(&ray, Start::CAMERA);
+            let tolerance = 1e-7 + 1e-12 * far;
+            // another part of the surface may lie in front
+            let hit = hit.filter(|hit| hit.t < 3.0 + tolerance).unwrap_or_else(|| {
+                panic!("lost: waves {}, thin {}, far {}: patch {} at {} {} along {:?}", height, thin, far, patch, u, v, direction)
+            });
+            let [found, along_u, along_v] = surface(&patches[hit.patch as usize], hit.u, hit.v);
+            let gap = (found - ray.at(hit.t)).length();
+            let turned = (hit.n - along_u.cross(along_v).unit()).length();
+            assert!(gap < tolerance && turned < 1e-6, "waves {}, thin {}, far {}: gap {}, normal off by {}", height, thin, far, gap, turned);
+        }
+    }
+
+    /// Rays that leave a large sphere almost along it: outwards they never meet it again, inwards at the other end of the
+    /// chord, 2 radius sine away.
+    #[test]
+    fn a_ray_meets_the_sphere_it_leaves_only_at_the_other_side() {
+        let (mut scene, radius) = (Scene::new(), 1000.0);
+        scene.add_sphere(v3(0.0, -radius, 0.0), radius, lambertian(V3::ONE));
+        let packed = packed::pack(scene, Sky::daylight(), 7);
+        let tree = bvh::build(&packed);
+        let mut tracer = Tracer::new(&packed, &tree);
+        for k in 1..1000 {
+            let above = v3(0.5 * k as f64, 1.0, 0.0);
+            let down = Ray::new(above, v3(0.1, -1.0, 0.2).unit());
+            let hit = tracer.hit(&down, Start::CAMERA).unwrap();
+            let along = hit.n.cross(V3::Y).unit();
+            for sine in [1e-3, 1e-5, 4e-7, 1e-8] {
+                let mut leave = |sine: f64| {
+                    let direction = along + sine * hit.n;
+                    tracer.hit(&Ray::new(hit.p, direction), Start::leaving(&packed, above, &hit, direction)).map(|hit| hit.t)
+                };
+                assert!(leave(sine).is_none(), "from {} outwards at {}: hit at {:?}", k, sine, leave(sine));
+                let chord = leave(-sine).unwrap_or(0.0);
+                assert!((chord / (2.0 * radius * sine) - 1.0).abs() < 1e-5, "from {} inwards at {}: {}", k, sine, chord);
+            }
+        }
+    }
+
+    #[test]
+    fn rays_aimed_at_a_surface_hit_it() {
+        let mut numbers = Numbers(1);
+        for (height, thin, far) in [(0.0, 1.0, 0.0), (0.02, 1.0, 0.0), (0.1, 1.0, 0.0), (0.3, 1.0, 0.0), (0.1, 1e-3, 0.0),
+                                   (0.02, 1e-3, 0.0), (0.1, 1.0, 1e3), (0.1, 1.0, 1e6)] {
+            for _ in 0..3 {
+                aimed_rays_hit(height, thin, far, &mut numbers);
+            }
+        }
+    }
+}

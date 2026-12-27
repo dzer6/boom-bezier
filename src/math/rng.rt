@@ -1,0 +1,126 @@
+//! Counter/hash random numbers: every word is a u32, and every add and multiply wraps.
+
+/// "lowbias32" integer finalizer (Chris Wellons).
+pub fn hash(x: u32) -> u32 {
+    let mut x = x;
+    x ^= x >> 16;
+    x = x.wrapping_mul(0x7feb_352d);
+    x ^= x >> 15;
+    x = x.wrapping_mul(0x846c_a68b);
+    x ^= x >> 16;
+    x
+}
+
+/// A stream of independent random numbers.
+pub struct Stream {
+    state: u32,
+}
+
+impl Stream {
+    pub fn new(state: u32) -> Stream {
+        Stream { state }
+    }
+
+    /// Uniform in [0, 1) with 24 bits.
+    pub fn next_double(&mut self) -> f64 {
+        self.state = self.state.wrapping_mul(747_796_405).wrapping_add(0xACB4_F2BB);
+        (hash(self.state) >> 8) as f64 * (1.0 / 16_777_216.0)
+    }
+}
+
+/// The random numbers of one light path, in pairs. The same pair of all samples of a pixel is a Sobol sequence, so the
+/// samples share the square evenly and leave less noise than independent numbers; every pixel and every pair has its own
+/// Owen scramble, so nothing shows a pattern (Burley, "Practical Hash-based Owen Scrambling", JCGT 2020).
+#[derive(Clone, Copy)]
+pub struct PathNumbers {
+    pixel: u32,
+    sample: u32,
+    pair: u32,
+}
+
+impl PathNumbers {
+    pub const NONE: PathNumbers = PathNumbers { pixel: 0, sample: 0, pair: 0 };
+
+    /// The pairs kept for the pixel and the lens, and for each bounce.
+    const CAMERA: u32 = 2;
+    const BOUNCE: u32 = 4;
+
+    /// Goes to the first pair of a bounce, whatever the bounces before it used: like is compared with like.
+    pub fn start_bounce(&mut self, bounce: u32) {
+        self.pair = PathNumbers::CAMERA + PathNumbers::BOUNCE * bounce;
+    }
+
+    /// The next pair, uniform in [0, 1)^2.
+    pub fn pair(&mut self) -> [f64; 2] {
+        let seed = hash(self.pixel.wrapping_add(self.pair.wrapping_mul(0x9e37_79b9)));
+        self.pair += 1;
+        // the sequence in another order for every pair, or the pairs of one sample would move together
+        let index = scramble(self.sample.reverse_bits(), seed).reverse_bits();
+        let point = [(index, hash(seed ^ 1)), (second_dimension(index), hash(seed ^ 2))];
+        point.map(|(reversed, seed)| scramble(reversed, seed).reverse_bits() as f64 * (1.0 / 4_294_967_296.0))
+    }
+
+    /// The first of the next pair.
+    pub fn one(&mut self) -> f64 {
+        self.pair()[0]
+    }
+}
+
+/// An Owen scramble of a number whose bits are reversed: every bit flips by a hash of the bits below it (Laine and Karras
+/// 2011, with Vegdahl's constants).
+fn scramble(reversed: u32, seed: u32) -> u32 {
+    let mut x = reversed;
+    x ^= x.wrapping_mul(0x3d20_adea);
+    x = x.wrapping_add(seed);
+    x = x.wrapping_mul((seed >> 16) | 1);
+    x ^= x.wrapping_mul(0x0552_6c56);
+    x ^ x.wrapping_mul(0x53a2_2864)
+}
+
+/// The second Sobol coordinate of a point, its bits reversed (the first is the index itself): the index times Pascal's
+/// triangle modulo 2.
+fn second_dimension(index: u32) -> u32 {
+    let halves = [(16, 0xFFFF_0000), (8, 0xFF00_FF00), (4, 0xF0F0_F0F0), (2, 0xCCCC_CCCC), (1, 0xAAAA_AAAA)];
+    halves.iter().fold(index, |x, &(shift, upper)| x ^ ((x & upper) >> shift))
+}
+
+/// The samples of every pixel of an image.
+pub struct PixelSampler {
+    pub seed: u32,
+    /// samples per pixel
+    pub samples: usize,
+    pub width: usize,
+    pub height: usize,
+}
+
+impl PixelSampler {
+    /// The numbers and the screen position (s, t) of sample k of pixel (i, j).
+    pub fn sample(&self, i: usize, j: usize, k: usize) -> (PathNumbers, f64, f64) {
+        let pixel = hash(hash(self.seed).wrapping_add((j * self.width + i) as u32));
+        let mut numbers = PathNumbers { pixel, sample: k as u32, pair: 0 };
+        let [dx, dy] = numbers.pair();
+        (numbers, (i as f64 + dx) / self.width as f64, (j as f64 + dy) / self.height as f64)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Of 2^m samples exactly one lies in each cell of every grid of 2^m equal cells, in every pair of every pixel.
+    #[test]
+    fn samples_share_the_square_evenly() {
+        for pixel in [0, 1, 0xdead_beef] {
+            for pair in 0..12 {
+                for (columns, rows) in [(1, 64), (2, 32), (4, 16), (8, 8), (16, 4), (32, 2), (64, 1)] {
+                    let mut cells: Vec<usize> = (0..64).map(|sample| {
+                        let [x, y] = PathNumbers { pixel, sample, pair }.pair();
+                        (x * columns as f64) as usize * rows + (y * rows as f64) as usize
+                    }).collect();
+                    cells.sort();
+                    assert!(cells.iter().copied().eq(0..64));
+                }
+            }
+        }
+    }
+}

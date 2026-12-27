@@ -1,0 +1,223 @@
+//! `V3`, the 3-vector: points, directions, normals and colours.
+//!
+//! Bit-exactness: every operator works component by component, x then y then z, and `a + b + c` is `(a + b) + c`.
+//! Another grouping rounds differently: keep the parentheses of an expression as they are. No operator fuses a multiply
+//! and an add (docs/STYLE.md section 1: measured against the array form).
+
+use crate::math::libm::max;
+use std::ops::{Add, AddAssign, Div, Index, IndexMut, Mul, Neg, Sub};
+
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct V3 {
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+}
+
+/// From a (t = 0) to b (t = 1).
+pub fn lerp(a: f64, b: f64, t: f64) -> f64 {
+    (1.0 - t) * a + t * b
+}
+
+pub const fn v3(x: f64, y: f64, z: f64) -> V3 {
+    V3 { x, y, z }
+}
+
+impl V3 {
+    pub const ZERO: V3 = v3(0.0, 0.0, 0.0);
+    pub const ONE: V3 = v3(1.0, 1.0, 1.0);
+    pub const Y: V3 = v3(0.0, 1.0, 0.0);
+
+    pub const fn splat(x: f64) -> V3 {
+        v3(x, x, x)
+    }
+
+    /// The first three values.
+    pub fn from_slice(v: &[f64]) -> V3 {
+        v3(v[0], v[1], v[2])
+    }
+
+    pub fn to_array(self) -> [f64; 3] {
+        [self.x, self.y, self.z]
+    }
+
+    pub fn dot(self, o: V3) -> f64 {
+        self.x * o.x + self.y * o.y + self.z * o.z
+    }
+
+    pub fn cross(self, o: V3) -> V3 {
+        v3(self.y * o.z - self.z * o.y, self.z * o.x - self.x * o.z, self.x * o.y - self.y * o.x)
+    }
+
+    pub fn length(self) -> f64 {
+        self.dot(self).sqrt()
+    }
+
+    /// The unit vector: times 1 / length (not divided by the length; the bits differ).
+    pub fn unit(self) -> V3 {
+        self * (1.0 / self.length())
+    }
+
+    /// The unit vector, divided by the length (not `unit`'s times 1 / length); zero for the zero vector.
+    pub fn direction(self) -> V3 {
+        let length = self.length();
+        if length == 0.0 { V3::ZERO } else { self / length }
+    }
+
+    /// From self (t = 0) to `to` (t = 1).
+    pub fn lerp(self, to: V3, t: f64) -> V3 {
+        self.zip(to, |a, b| lerp(a, b, t))
+    }
+
+    pub fn map(self, f: impl Fn(f64) -> f64) -> V3 {
+        v3(f(self.x), f(self.y), f(self.z))
+    }
+
+    /// f of each pair of components.
+    pub fn zip(self, o: V3, f: impl Fn(f64, f64) -> f64) -> V3 {
+        v3(f(self.x, o.x), f(self.y, o.y), f(self.z, o.z))
+    }
+
+    /// The largest component (NaN if one is).
+    pub fn largest(self) -> f64 {
+        max(self.x, max(self.y, self.z))
+    }
+
+    /// The axis of the smallest component, the first of equals.
+    pub fn least_axis(self) -> Axis {
+        Axis::ALL.into_iter().fold(Axis::X, |least, axis| if self[axis.index()] < self[least.index()] { axis } else { least })
+    }
+
+    pub fn is_nan(self) -> bool {
+        self.x.is_nan() || self.y.is_nan() || self.z.is_nan()
+    }
+}
+
+impl Add for V3 {
+    type Output = V3;
+    fn add(self, o: V3) -> V3 {
+        v3(self.x + o.x, self.y + o.y, self.z + o.z)
+    }
+}
+
+impl Sub for V3 {
+    type Output = V3;
+    fn sub(self, o: V3) -> V3 {
+        v3(self.x - o.x, self.y - o.y, self.z - o.z)
+    }
+}
+
+/// Component-wise product (colour times albedo).
+impl Mul for V3 {
+    type Output = V3;
+    fn mul(self, o: V3) -> V3 {
+        v3(self.x * o.x, self.y * o.y, self.z * o.z)
+    }
+}
+
+impl Mul<f64> for V3 {
+    type Output = V3;
+    fn mul(self, k: f64) -> V3 {
+        v3(self.x * k, self.y * k, self.z * k)
+    }
+}
+
+impl Mul<V3> for f64 {
+    type Output = V3;
+    fn mul(self, v: V3) -> V3 {
+        v3(self * v.x, self * v.y, self * v.z)
+    }
+}
+
+impl Div<f64> for V3 {
+    type Output = V3;
+    fn div(self, k: f64) -> V3 {
+        v3(self.x / k, self.y / k, self.z / k)
+    }
+}
+
+impl Neg for V3 {
+    type Output = V3;
+    fn neg(self) -> V3 {
+        v3(-self.x, -self.y, -self.z)
+    }
+}
+
+impl AddAssign for V3 {
+    fn add_assign(&mut self, o: V3) {
+        *self = *self + o;
+    }
+}
+
+impl Index<usize> for V3 {
+    type Output = f64;
+    fn index(&self, i: usize) -> &f64 {
+        match i {
+            0 => &self.x,
+            1 => &self.y,
+            _ => &self.z,
+        }
+    }
+}
+
+/// Component by axis number, for the builders that set one axis at a time.
+impl IndexMut<usize> for V3 {
+    fn index_mut(&mut self, i: usize) -> &mut f64 {
+        match i {
+            0 => &mut self.x,
+            1 => &mut self.y,
+            _ => &mut self.z,
+        }
+    }
+}
+
+/// Three numbers read from a file or an option as a vector.
+impl From<[f64; 3]> for V3 {
+    fn from(a: [f64; 3]) -> V3 {
+        v3(a[0], a[1], a[2])
+    }
+}
+
+impl From<V3> for [f64; 3] {
+    fn from(v: V3) -> [f64; 3] {
+        [v.x, v.y, v.z]
+    }
+}
+
+/// A coordinate axis; `index` is its component.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Axis {
+    X = 0,
+    Y = 1,
+    Z = 2,
+}
+
+impl Axis {
+    pub const ALL: [Axis; 3] = [Axis::X, Axis::Y, Axis::Z];
+
+    pub fn index(self) -> usize {
+        self as usize
+    }
+
+    pub fn direction(self) -> V3 {
+        self.point(1.0, 0.0, 0.0)
+    }
+
+    /// The point with coordinate `along` on this axis, and `next` and `last` on the two axes after it.
+    pub fn point(self, along: f64, next: f64, last: f64) -> V3 {
+        match self {
+            Axis::X => v3(along, next, last),
+            Axis::Y => v3(last, along, next),
+            Axis::Z => v3(next, last, along),
+        }
+    }
+
+    /// The coordinates of p on this axis and the two after it (`point` undone).
+    pub fn coordinates(self, p: V3) -> (f64, f64, f64) {
+        match self {
+            Axis::X => (p.x, p.y, p.z),
+            Axis::Y => (p.y, p.z, p.x),
+            Axis::Z => (p.z, p.x, p.y),
+        }
+    }
+}

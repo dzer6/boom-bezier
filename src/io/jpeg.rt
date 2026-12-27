@@ -1,0 +1,756 @@
+//! Baseline JPEG decoder, bit-exact with libjpeg(-turbo) `djpeg -dct int`:
+//! ISLOW integer IDCT, fancy triangle chroma upsampling (h2v2 / h2v1), libjpeg YCbCr->RGB tables, restart markers.
+//! Supports 3-component YCbCr and RGB, 8-bit, SOF0/SOF1 Huffman, luma 2x2 / 2x1 / 1x1 with 1x1 chroma. Anything else -> Err.
+//! decode = read_header (the markers up to SOS) + Header::check (jdinput initial_setup, start_input_pass) +
+//! decode_scan (Huffman + IDCT into the component planes) + to_rgb (upsampling, colour conversion).
+use crate::io::error::{fail, Result};
+
+const ZIGZAG: [usize; 64] = [
+    0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21,
+    28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54,
+    47, 55, 62, 63,
+];
+
+// markers (ITU T.81 table B.1)
+const SOF0: usize = 0xC0;
+const SOF1: usize = 0xC1;
+const SOF2: usize = 0xC2;
+const DHT: usize = 0xC4;
+const SOF9: usize = 0xC9;
+const SOF10: usize = 0xCA;
+const DAC: usize = 0xCC;
+const SOI: usize = 0xD8;
+const EOI: usize = 0xD9;
+const SOS: usize = 0xDA;
+const DQT: usize = 0xDB;
+const DRI: usize = 0xDD;
+const APP0: usize = 0xE0;
+const APP2: usize = 0xE2;
+const APP14: usize = 0xEE;
+const COM: usize = 0xFE;
+const TEM: usize = 0x01;
+
+/// A file of a few bytes can claim any size, and would get the memory for it: 16384 x 16384 pixels at most, and above
+/// SMALL no more than PIXELS_PER_BYTE for every byte of the file. (A block takes 2 bits at least, a pixel then 1/170 byte;
+/// a file cut short still decodes with a sixth of that.)
+const MAX_PIXELS: usize = 1 << 28;
+const SMALL: usize = 1 << 22;
+const PIXELS_PER_BYTE: usize = 1024;
+
+/// A decoded image: RGB bytes, rows top to bottom.
+pub struct RgbImage {
+    pub width: usize,
+    pub height: usize,
+    pub rgb: Vec<u8>,
+}
+
+/// A DHT table as the file gives it: the number of codes of each length 1..16, and the symbols.
+#[derive(Clone, Drop)]
+struct HuffSpec {
+    counts: [u8; 16],
+    values: Vec<u8>,
+}
+
+/// jdhuff's derived decoding table.
+struct HuffTable {
+    maxcode: [i32; 17],
+    valptr: [i32; 17],
+    mincode: [i32; 17],
+    vals: Vec<u8>,
+}
+
+/// A component as SOF describes it: its id, blocks per MCU across and down, and the number of its quantisation table.
+struct Component {
+    id: u8,
+    h: usize,
+    v: usize,
+    quant_table: usize,
+}
+
+/// A component as SOS describes it: its place in the frame, and the numbers of its Huffman tables.
+struct ScanComponent {
+    component: usize,
+    dc_table: usize,
+    ac_table: usize,
+}
+
+/// The tables that decode a component's blocks.
+struct BlockTables {
+    quant: [i32; 64],
+    dc: HuffTable,
+    ac: HuffTable,
+}
+
+/// A component's decoded samples, whole MCUs.
+struct Plane {
+    width: usize,
+    samples: Vec<u8>,
+}
+
+impl Plane {
+    fn row(&self, y: usize) -> &[u8] {
+        &self.samples[y * self.width..(y + 1) * self.width]
+    }
+}
+
+/// The entropy-coded data after SOS, read as libjpeg's bit buffer does.
+struct BitReader<'a> {
+    d: &'a [u8],
+    pos: usize,
+    buf: u32,
+    n: u32,
+    hit_marker: bool,
+    /// zero bits padded at the tail of buf after the data ran out (a marker or the end of the file)
+    pad: u32,
+    /// libjpeg's insufficient_data: a bit beyond the data was needed; later MCUs are left zero (uniform grey)
+    insufficient: bool,
+}
+
+impl<'a> BitReader<'a> {
+    /// The next byte of the data (FF 00 is the byte FF); None at a marker and at the end.
+    fn next_byte(&mut self) -> Option<u8> {
+        if self.hit_marker {
+            return None;
+        }
+        let byte = *self.d.get(self.pos)?;
+        if byte != 0xFF {
+            self.pos += 1;
+        } else if self.d.get(self.pos + 1) == Some(&0) {
+            self.pos += 2;
+        } else {
+            self.hit_marker = true;
+            return None;
+        }
+        Some(byte)
+    }
+
+    fn fill(&mut self) {
+        while self.n <= 24 {
+            let byte = self.next_byte();
+            if byte.is_none() {
+                self.pad += 8;
+            }
+            self.buf |= (byte.unwrap_or(0) as u32) << (24 - self.n);
+            self.n += 8;
+        }
+    }
+
+    fn get(&mut self, k: u32) -> i32 {
+        if k == 0 {
+            return 0;
+        }
+        if self.n < k {
+            self.fill();
+        }
+        if k > self.n - self.pad {
+            self.insufficient = true;
+        }
+        let v = self.buf >> (32 - k);
+        self.buf <<= k;
+        self.n -= k;
+        self.pad = self.pad.min(self.n);
+        v as i32
+    }
+
+    fn decode(&mut self, h: &HuffTable) -> Result<i32> {
+        let mut code: i32 = self.get(1);
+        let mut l = 1usize;
+        while l <= 16 && code > h.maxcode[l] {
+            code = (code << 1) | self.get(1);
+            l += 1;
+        }
+        if l > 16 {
+            // jpeg_huff_decode: JWRN_HUFF_BAD_CODE, "fake a zero as the safest result"
+            return Ok(0);
+        }
+        let idx = h.valptr[l] + code - h.mincode[l];
+        if idx < 0 || idx as usize >= h.vals.len() {
+            return fail("bad huffman index");
+        }
+        Ok(h.vals[idx as usize] as i32)
+    }
+
+    /// Past a restart interval: on to the next RSTn. A file that ends first leaves libjpeg's out-of-data state as it
+    /// is (resync action 3: the reader stays against the inserted EOI, so the next bits are zeros).
+    fn restart(&mut self) {
+        let d = self.d;
+        let found = (self.pos..d.len().saturating_sub(1)).find(|&p| d[p] == 0xFF && d[p + 1] >= 0xD0 && d[p + 1] <= 0xD7);
+        self.pos = found.map_or(d.len(), |p| p + 2);
+        self.buf = 0;
+        self.n = 0;
+        self.pad = 0;
+        self.hit_marker = false;
+        if found.is_some() {
+            self.insufficient = false;
+        }
+    }
+}
+
+fn extend(v: i32, t: u32) -> i32 {
+    if t == 0 {
+        return 0;
+    }
+    if v < (1 << (t - 1)) {
+        v - (1 << t) + 1
+    } else {
+        v
+    }
+}
+
+fn descale(x: i32, n: u32) -> i32 {
+    x.wrapping_add(1 << (n - 1)) >> n
+}
+
+fn clamp8(x: i32) -> u8 {
+    x.clamp(0, 255) as u8
+}
+
+/// libjpeg's range limit of the inverse DCT: 128 is added to the low ten bits of x, taken as a signed number, and the
+/// sum kept within a byte. So a value far out of range wraps around.
+fn sample(x: i32) -> u8 {
+    clamp8(((x << 22) >> 22) + 128)
+}
+
+/// jpeg_idct_islow: coef (dequantised, natural order) -> 8x8 samples into the plane at `off`.
+fn idct(coef: &[i32; 64], plane: &mut Plane, off: usize) {
+    let columns: [[i32; 8]; 8] = std::array::from_fn(|c| {
+        let column: [i32; 8] = std::array::from_fn(|k| coef[k * 8 + c]);
+        // most columns have only their first value, and are constant
+        let flat = column[1..].iter().all(|&x| x == 0);
+        if flat { [column[0] << 2; 8] } else { idct_1d(column).map(|x| descale(x, 11)) }
+    });
+    for (row, line) in plane.samples[off..].chunks_mut(plane.width).take(8).enumerate() {
+        let samples = idct_1d(columns.map(|column| column[row])).map(|x| sample(descale(x, 18)));
+        line[..8].copy_from_slice(&samples);
+    }
+}
+
+/// The 8-point inverse DCT, scaled by 2^13: the even inputs give four sums, the odd ones four that are added to them
+/// for the first half of the outputs and subtracted, mirrored, for the second. A damaged file can overflow 32 bits,
+/// which wraps in libjpeg: the sums are exact here, and cut to 32 bits at the end.
+fn idct_1d(x: [i32; 8]) -> [i32; 8] {
+    let [x0, x1, x2, x3, x4, x5, x6, x7] = x.map(i64::from);
+    let z1 = (x2 + x6) * 4433;
+    let t2 = z1 + x6 * (-15137);
+    let t3 = z1 + x2 * 6270;
+    let t0 = (x0 + x4) << 13;
+    let t1 = (x0 - x4) << 13;
+    let even = [t0 + t3, t1 + t2, t1 - t2, t0 - t3];
+
+    let z5 = (x7 + x3 + x5 + x1) * 9633;
+    let z1 = (x7 + x1) * (-7373);
+    let z2 = (x5 + x3) * (-20995);
+    let z3 = (x7 + x3) * (-16069) + z5;
+    let z4 = (x5 + x1) * (-3196) + z5;
+    let odd = [x1 * 12299 + z1 + z4, x3 * 25172 + z2 + z3, x5 * 16819 + z2 + z4, x7 * 2446 + z1 + z3];
+    std::array::from_fn(|k| (if k < 4 { even[k] + odd[k] } else { even[7 - k] - odd[7 - k] }) as i32)
+}
+
+impl HuffSpec {
+    /// jdhuff jpeg_make_d_derived_tbl.
+    fn table(&self) -> HuffTable {
+        let mut h = HuffTable { maxcode: [-1; 17], valptr: [0; 17], mincode: [0; 17], vals: self.values.clone() };
+        let mut code: i32 = 0;
+        let mut k: i32 = 0;
+        for l in 1..=16 {
+            let n = self.counts[l - 1] as i32;
+            if n > 0 {
+                h.valptr[l] = k;
+                h.mincode[l] = code;
+                code += n;
+                k += n;
+                h.maxcode[l] = code - 1;
+            }
+            code <<= 1;
+        }
+        h
+    }
+
+    /// jpeg_make_d_derived_tbl's checks, run for the tables of the scan when decoding starts: at most 256 codes, each
+    /// fitting its length (all ones is reserved), and DC categories up to 15.
+    fn check(&self, dc: bool) -> Result<()> {
+        let bogus = || fail("Bogus Huffman table definition");
+        let total: usize = self.counts.iter().map(|&count| count as usize).sum();
+        if total > 256 {
+            return bogus();
+        }
+        let mut code = 0;
+        for (length, &count) in self.counts.iter().enumerate() {
+            code += count as i64;
+            if code >= 2i64 << length {
+                return bogus();
+            }
+            code <<= 1;
+        }
+        if dc && self.values.iter().take(total).any(|&category| category > 15) {
+            return bogus();
+        }
+        Ok(())
+    }
+}
+
+/// The file as libjpeg 6b reads it through a 4096-byte buffer: fills from the file into one array; past the end of the
+/// file each fill is a fake EOI (FF D9) from a separate buffer; a skip goes on in the buffer, then in the file (a seek,
+/// allowed past the end).
+struct Source<'a> {
+    d: &'a [u8],
+    stream_pos: usize,
+    buf: Vec<u8>,
+    bi: usize,
+    brem: usize,
+    fake: bool,
+}
+
+impl<'a> Source<'a> {
+    fn byte(&mut self) -> usize {
+        if self.brem == 0 {
+            if self.stream_pos < self.d.len() {
+                let n = (self.d.len() - self.stream_pos).min(self.buf.len());
+                self.buf[..n].copy_from_slice(&self.d[self.stream_pos..self.stream_pos + n]);
+                self.stream_pos += n;
+                self.brem = n;
+                self.fake = false;
+            } else {
+                self.brem = 2;
+                self.fake = true;
+            }
+            self.bi = 0;
+        }
+        let c = if self.fake { if self.bi == 0 { 0xFF } else { 0xD9 } } else { self.buf[self.bi] };
+        self.bi += 1;
+        self.brem -= 1;
+        c as usize
+    }
+
+    /// a big-endian 16-bit word
+    fn word(&mut self) -> usize {
+        let hi = self.byte();
+        (hi << 8) | self.byte()
+    }
+
+    fn skip(&mut self, n: i64) {
+        if n <= 0 {
+            return;
+        }
+        let n = n as usize;
+        if self.brem >= n {
+            self.bi += n;
+            self.brem -= n;
+        } else {
+            self.stream_pos += n - self.brem;
+            self.brem = 0;
+        }
+    }
+
+    /// jdmarker next_marker: skip to an FF, skip FF fill bytes, FF 00 is not a marker.
+    fn next_marker(&mut self) -> usize {
+        loop {
+            let mut c = self.byte();
+            while c != 0xFF {
+                c = self.byte();
+            }
+            c = self.byte();
+            while c == 0xFF {
+                c = self.byte();
+            }
+            if c != 0 {
+                return c;
+            }
+        }
+    }
+
+    /// The bytes the image pass reads. Header and image are two passes over the buffer, and the second starts at the
+    /// same index of the array: a header that ended inside a fake EOI goes on with the stale real byte(s) of the last
+    /// real fill, then the end of the file (APP2 alone is read byte by byte, for its ICC profile; it moves the fill
+    /// boundaries, the skipped segments do not).
+    fn rest(&self) -> Vec<u8> {
+        [&self.buf[self.bi..self.bi + self.brem], &self.d[self.stream_pos.min(self.d.len())..]].concat()
+    }
+}
+
+/// What the markers up to SOS define.
+struct Header {
+    width: usize,
+    height: usize,
+    precision: usize,
+    comps: Vec<Component>,
+    restart: usize,
+    /// a JFIF marker was seen
+    jfif: bool,
+    /// the APP14 Adobe transform byte
+    adobe: Option<u8>,
+    /// the components of the scan, in scan order
+    scan: Vec<ScanComponent>,
+    quant: [Option<[i32; 64]>; 4],
+    dc: [Option<HuffSpec>; 4],
+    ac: [Option<HuffSpec>; 4],
+}
+
+fn bogus_length<T>() -> Result<T> {
+    fail("Bogus marker length")
+}
+
+/// The markers up to and including SOS, as jdmarker reads them.
+fn read_header(src: &mut Source) -> Result<Header> {
+    let mut h = Header {
+        width: 0, height: 0, precision: 0, comps: Vec::new(), restart: 0, jfif: false, adobe: None, scan: Vec::new(),
+        quant: [None; 4], dc: std::array::from_fn(|_| None), ac: std::array::from_fn(|_| None),
+    };
+    loop {
+        match src.next_marker() {
+            SOI => return fail("Invalid JPEG file structure: two SOI markers"),
+            SOF0 | SOF1 => h.read_frame(src)?,
+            m @ (SOF2 | SOF9 | SOF10) => {
+                return fail(format!("unsupported SOF marker FF{:02X} (progressive/arithmetic)", m));
+            }
+            m @ (0xC3 | 0xC5..=0xC8 | 0xCB | 0xCD..=0xCF) => {
+                return fail(format!("Unsupported JPEG process: SOF type 0x{:02x}", m));
+            }
+            SOS => {
+                h.read_scan(src)?;
+                return Ok(h);
+            }
+            EOI => {
+                // EOI before any SOS: jdinput JERR_SOF_NO_SOS after an SOF, else a tables-only stream
+                if !h.comps.is_empty() {
+                    return fail("Invalid JPEG file structure: missing SOS marker");
+                }
+                return fail("No image data present to read");
+            }
+            DHT => h.read_huffman(src)?,
+            DQT => h.read_quant(src)?,
+            DRI => {
+                if src.word() != 4 {
+                    return bogus_length();
+                }
+                h.restart = src.word();
+            }
+            m @ (APP0 | APP14) => h.read_app(src, m),
+            APP2 => {
+                // APP2 (ICC profile): save_marker reads the whole segment, byte by byte
+                let len = src.word() as i64 - 2;
+                for _ in 0..len.max(0) {
+                    src.byte();
+                }
+            }
+            0xE1..=0xEF | COM | DAC => {
+                // APPn / COM (saved or skipped: no checks either way) and DAC (no arithmetic coding: skip_variable)
+                let len = src.word() as i64 - 2;
+                src.skip(len);
+            }
+            // RSTn / TEM outside a scan: ignored
+            0xD0..=0xD7 | TEM => {}
+            m => return fail(format!("Unsupported marker type 0x{:02x}", m)),
+        }
+    }
+}
+
+impl Header {
+    /// SOF0 / SOF1
+    fn read_frame(&mut self, src: &mut Source) -> Result<()> {
+        let len = src.word() as i64;
+        self.precision = src.byte();
+        self.height = src.word();
+        self.width = src.word();
+        let nc = src.byte();
+        if !self.comps.is_empty() {
+            return fail("Invalid JPEG file structure: two SOF markers");
+        }
+        if self.height == 0 || self.width == 0 || nc == 0 {
+            return fail("Empty JPEG image (DNL not supported)");
+        }
+        if len - 8 != (nc * 3) as i64 {
+            return bogus_length();
+        }
+        for _ in 0..nc {
+            let id = src.byte() as u8;
+            let hv = src.byte();
+            let quant_table = src.byte();
+            self.comps.push(Component { id, h: hv >> 4, v: hv & 15, quant_table });
+        }
+        Ok(())
+    }
+
+    /// SOS: the scan's components and their Huffman tables
+    fn read_scan(&mut self, src: &mut Source) -> Result<()> {
+        if self.comps.is_empty() {
+            return fail("Invalid JPEG file structure: SOS before SOF");
+        }
+        let len = src.word();
+        let n = src.byte();
+        if len != n * 2 + 6 || n < 1 || n > 4 {
+            return bogus_length();
+        }
+        for _ in 0..n {
+            let id = src.byte();
+            let tables = src.byte();
+            let Some(component) = self.comps.iter().position(|c| c.id as usize == id) else {
+                return fail(format!("Invalid component ID {} in SOS", id));
+            };
+            self.scan.push(ScanComponent { component, dc_table: (tables >> 4) & 15, ac_table: tables & 15 });
+        }
+        // Ss, Se, Ah/Al: libjpeg only warns (JWRN_NOT_SEQUENTIAL) when they are not 0, 63, 0 in a sequential scan
+        for _ in 0..3 {
+            src.byte();
+        }
+        Ok(())
+    }
+
+    fn read_huffman(&mut self, src: &mut Source) -> Result<()> {
+        let mut len = src.word() as i64 - 2;
+        while len > 16 {
+            let mut index = src.byte();
+            let mut counts = [0u8; 16];
+            for c in counts.iter_mut() {
+                *c = src.byte() as u8;
+            }
+            let count: usize = counts.iter().map(|&c| c as usize).sum();
+            len -= 17;
+            if count > 256 || count as i64 > len {
+                return fail("Bogus Huffman table definition");
+            }
+            let values: Vec<u8> = (0..count).map(|_| src.byte() as u8).collect();
+            len -= count as i64;
+            let ac = index & 0x10 != 0;
+            if ac {
+                index -= 0x10;
+            }
+            if index >= 4 {
+                return fail(format!("Bogus DHT index {}", index));
+            }
+            let spec = Some(HuffSpec { counts, values });
+            if ac { self.ac[index] = spec } else { self.dc[index] = spec }
+        }
+        if len != 0 {
+            return bogus_length();
+        }
+        Ok(())
+    }
+
+    fn read_quant(&mut self, src: &mut Source) -> Result<()> {
+        let mut len = src.word() as i64 - 2;
+        while len > 0 {
+            let n = src.byte();
+            let (precision, index) = (n >> 4, n & 15);
+            if index >= 4 {
+                return fail(format!("Bogus DQT index {}", index));
+            }
+            let mut table = [0i32; 64];
+            for q in table.iter_mut() {
+                *q = if precision != 0 { src.word() as i32 } else { src.byte() as i32 };
+            }
+            self.quant[index] = Some(table);
+            len -= if precision != 0 { 129 } else { 65 };
+        }
+        if len != 0 {
+            return bogus_length();
+        }
+        Ok(())
+    }
+
+    /// get_interesting_appn (APP0, APP14): up to 14 bytes examined (APP14: the Adobe transform), the rest skipped
+    fn read_app(&mut self, src: &mut Source, m: usize) {
+        let len = src.word() as i64 - 2;
+        let examined = len.clamp(0, 14);
+        let b: Vec<u8> = (0..examined).map(|_| src.byte() as u8).collect();
+        if m == APP14 && b.len() >= 12 && b.starts_with(b"Adobe") {
+            self.adobe = Some(b[11]);
+        }
+        self.jfif |= m == APP0 && b.len() == 14 && b.starts_with(b"JFIF\0");
+        src.skip(len - examined);
+    }
+
+    /// jdapimin default_decompress_parms: a JFIF file is YCbCr, else the Adobe marker says (0 = RGB), else the
+    /// components' names.
+    fn is_rgb(&self) -> bool {
+        !self.jfif && self.adobe.map_or(self.comps.iter().map(|c| c.id).eq(*b"RGB"), |transform| transform == 0)
+    }
+
+    /// jdinput initial_setup, what this decoder implements, and start_input_pass (latch_quant_tables, then the
+    /// Huffman tables of the scan, DC then AC per component); the tables of each component.
+    fn check(&self) -> Result<Vec<BlockTables>> {
+        if self.height > 65500 || self.width > 65500 {
+            return fail("Maximum supported image dimension is 65500 pixels");
+        }
+        if self.width * self.height > MAX_PIXELS {
+            return fail(format!("image of {}x{} pixels is too large, max {} pixels", self.width, self.height, MAX_PIXELS));
+        }
+        if self.precision != 8 {
+            return fail(format!("Unsupported JPEG data precision {}", self.precision));
+        }
+        let comps = &self.comps;
+        if comps.len() > 10 {
+            return fail(format!("Too many color components: {}, max 10", comps.len()));
+        }
+        if comps.iter().any(|c| c.h < 1 || c.h > 4 || c.v < 1 || c.v > 4) {
+            return fail("Bogus sampling factors");
+        }
+        // valid files that this decoder does not implement
+        if comps.len() != 3 {
+            return fail(format!("unsupported component count {}", comps.len()));
+        }
+        if self.adobe.is_some_and(|t| t > 1) {
+            return fail("Adobe APP14 transform other than RGB and YCbCr unsupported");
+        }
+        if self.scan.len() != 3 {
+            return fail("non-interleaved scan unsupported");
+        }
+        if self.scan.iter().enumerate().any(|(k, s)| s.component != k) {
+            return fail("scan component order unsupported");
+        }
+        let (yh, yv) = (comps[0].h, comps[0].v);
+        if !matches!((yh, yv), (2, 2) | (2, 1) | (1, 1)) {
+            return fail(format!("unsupported luma sampling {}x{}", yh, yv));
+        }
+        if comps[1..].iter().any(|c| c.h != 1 || c.v != 1) {
+            return fail("unsupported chroma sampling");
+        }
+        let mut quant = Vec::new();
+        for c in comps {
+            match self.quant.get(c.quant_table).copied().flatten() {
+                Some(q) => quant.push(q),
+                None => return fail(format!("Quantization table 0x{:02x} was not defined", c.quant_table)),
+            }
+        }
+        let spec = |tables: &[Option<HuffSpec>; 4], index: usize, dc: bool| -> Result<HuffTable> {
+            let Some(Some(spec)) = tables.get(index) else {
+                return fail(format!("Huffman table 0x{:02x} was not defined", index));
+            };
+            spec.check(dc)?;
+            Ok(spec.table())
+        };
+        let mut out = Vec::new();
+        for (s, quant) in self.scan.iter().zip(quant) {
+            let dc = spec(&self.dc, s.dc_table, true)?;
+            out.push(BlockTables { quant, dc, ac: spec(&self.ac, s.ac_table, false)? });
+        }
+        Ok(out)
+    }
+}
+
+/// Decodes a baseline JPEG. The header is read as libjpeg 6b's jdmarker/jdinput read it, with its messages, so a
+/// damaged or truncated file fails (or decodes) as it does there.
+pub fn decode(bytes: &[u8]) -> Result<RgbImage> {
+    let mut src = Source { d: bytes, stream_pos: 0, buf: vec![0u8; 4096], bi: 0, brem: 0, fake: false };
+    let c1 = src.byte();
+    let c2 = src.byte();
+    if c1 != 0xFF || c2 != 0xD8 {
+        return fail(format!("Not a JPEG file: starts with 0x{:02x} 0x{:02x}", c1, c2));
+    }
+    let h = read_header(&mut src)?;
+    let tables = h.check()?;
+    let pixels = h.width * h.height;
+    if pixels > SMALL && pixels > PIXELS_PER_BYTE * bytes.len() {
+        return fail(format!("image of {}x{} pixels in a file of only {} bytes", h.width, h.height, bytes.len()));
+    }
+    let data = src.rest();
+    let bits = BitReader { d: &data, pos: 0, buf: 0, n: 0, hit_marker: false, pad: 0, insufficient: false };
+    let planes = decode_scan(&h, &tables, bits)?;
+    Ok(RgbImage { width: h.width, height: h.height, rgb: to_rgb(&h, &planes) })
+}
+
+/// The planes of the interleaved scan, each block Huffman-decoded, dequantised and inverse-transformed.
+fn decode_scan(h: &Header, tables: &[BlockTables], mut bits: BitReader) -> Result<Vec<Plane>> {
+    // an MCU is 8 x 8 blocks of chroma, so 8h x 8v pixels
+    let across = h.width.div_ceil(8 * h.comps[0].h);
+    let down = h.height.div_ceil(8 * h.comps[0].v);
+    let mut planes: Vec<Plane> = h.comps.iter().map(|c| {
+        let width = across * c.h * 8;
+        Plane { width, samples: vec![0; width * down * c.v * 8] }
+    }).collect();
+    let mut predictors = [0; 3];
+    for mcu in 0..across * down {
+        if h.restart > 0 && mcu > 0 && mcu % h.restart == 0 {
+            bits.restart();
+            predictors = [0; 3];
+        }
+        // libjpeg decode_mcu: once out of data, the MCU stays zero (grey) and the predictors stay
+        let skip = bits.insufficient;
+        for (k, c) in h.comps.iter().enumerate() {
+            for block in 0..c.h * c.v {
+                let coef = if skip { [0; 64] } else { read_block(&mut bits, &tables[k], &mut predictors[k])? };
+                let x = mcu % across * c.h + block % c.h;
+                let y = mcu / across * c.v + block / c.h;
+                let first = y * 8 * planes[k].width + x * 8;
+                idct(&coef, &mut planes[k], first);
+            }
+        }
+    }
+    Ok(planes)
+}
+
+/// The next block's dequantised coefficients in natural order; `predictor` is the component's last DC value.
+fn read_block(bits: &mut BitReader, tables: &BlockTables, predictor: &mut i32) -> Result<[i32; 64]> {
+    let mut coef = [0i32; 64];
+    let category = bits.decode(&tables.dc)? as u32;
+    if category > 15 {
+        return fail("bad DC category");
+    }
+    *predictor = predictor.wrapping_add(extend(bits.get(category), category));
+    // (JCOEF) s: the DC value is stored as a 16-bit coefficient
+    coef[0] = (*predictor as i16 as i32) * tables.quant[0];
+    let mut k = 1;
+    while k < 64 {
+        // a run of zeros, then a value of `size` bits; size 0 ends the block, or skips 16 zeros when the run is 15
+        let symbol = bits.decode(&tables.ac)?;
+        let (run, size) = ((symbol >> 4) as usize, (symbol & 15) as u32);
+        if size != 0 {
+            // past 63, libjpeg's jpeg_natural_order safety entries all point at coefficient 63
+            let at = (k + run).min(63);
+            coef[ZIGZAG[at]] = extend(bits.get(size), size) * tables.quant[at];
+        } else if run != 15 {
+            break;
+        }
+        k += run + 1;
+    }
+    Ok(coef)
+}
+
+/// Upsampling and colour conversion (jdcolor ycc_rgb_convert), row by row.
+fn to_rgb(h: &Header, planes: &[Plane]) -> Vec<u8> {
+    let luma = &h.comps[0];
+    let rgb = h.is_rgb();
+    let mut out = Vec::with_capacity(h.width * h.height * 3);
+    for y in 0..h.height {
+        let chroma = |plane: &Plane| if luma.h == 2 { upsampled(plane, y, luma.v == 2, h) } else { plane.row(y).iter().map(|&x| x as i32).collect() };
+        let (cb, cr) = (chroma(&planes[1]), chroma(&planes[2]));
+        for ((&y, cb), cr) in planes[0].row(y)[..h.width].iter().zip(cb).zip(cr) {
+            if rgb {
+                out.extend([y, clamp8(cb), clamp8(cr)]);
+                continue;
+            }
+            let (y, cb, cr) = (y as i32, cb - 128, cr - 128);
+            out.push(clamp8(y + ((91881 * cr + 32768) >> 16)));
+            out.push(clamp8(y + ((-22554 * cb - 46802 * cr + 32768) >> 16)));
+            out.push(clamp8(y + ((116130 * cb + 32768) >> 16)));
+        }
+    }
+    out
+}
+
+/// Row y of a chroma plane at twice its width, by libjpeg's fancy (triangle) filters: every sample counts three times
+/// its neighbour on that side, the edge samples being their own neighbours. `both`: h2v2, where the plane has half the
+/// rows too and the nearer row counts three times the other; else h2v1. A plane of one or two columns is too narrow for
+/// the filters: every sample counts twice.
+fn upsampled(plane: &Plane, y: usize, both: bool, h: &Header) -> Vec<i32> {
+    let columns = h.width.div_ceil(2);
+    let row = |y: usize| plane.row(y)[..columns].iter().map(|&x| x as i32);
+    if columns <= 2 {
+        return row(if both { y / 2 } else { y }).flat_map(|x| [x, x]).collect();
+    }
+    let line: Vec<i32> = if both {
+        let near = y / 2;
+        let other = if y % 2 == 0 { near.saturating_sub(1) } else { (near + 1).min(h.height.div_ceil(2) - 1) };
+        row(near).zip(row(other)).map(|(near, other)| 3 * near + other).collect()
+    } else {
+        row(y).collect()
+    };
+    let (round_left, round_right, shift) = if both { (8, 7, 4) } else { (1, 2, 2) };
+    let mut out = Vec::with_capacity(2 * columns);
+    for c in 0..columns {
+        let (left, here, right) = (line[c.saturating_sub(1)], 3 * line[c], line[(c + 1).min(columns - 1)]);
+        out.push((here + left + round_left) >> shift);
+        out.push((here + right + round_right) >> shift);
+    }
+    out
+}

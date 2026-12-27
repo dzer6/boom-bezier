@@ -1,0 +1,4 @@
+{:camera {:from [0 3 9] :at [0 0 0] :vfov 40}
+ :models {:t {:bpt "../../../models/teapotrim.bpt" :transform :teapot}}
+ :materials {:m {:lambertian [1 1 1]}}
+ :objects [{:model :t :rotate [0 30] :at [2 0] :material :m}]}

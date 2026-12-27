@@ -1,0 +1,2 @@
+Basis "b-spline" 1 "b-spline" 1
+PatchMesh "bicubic" 5 "periodic" 4 "nonperiodic" "P" [0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0]

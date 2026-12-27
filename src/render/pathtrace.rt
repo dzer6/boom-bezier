@@ -1,0 +1,26 @@
+//! Path-traced render mode: the image's rows, and their colours on the screen.
+
+use crate::io::png::{Image, Rgb8};
+use crate::math::rng::PixelSampler;
+use crate::math::vec3::V3;
+use crate::render::bvh::Bvh;
+use crate::render::packed::Packed;
+use crate::render::parallel;
+use crate::render::trace::{self, Tracer};
+use crate::scene::camera::Camera;
+use crate::shading::srgb::Screen;
+
+/// The image of the sampler's size, path traced one row per job.
+pub fn render(scene: &Packed, tree: &Bvh, camera: &Camera, sampler: &PixelSampler, max_bounces: u32, threads: usize) -> Image {
+    let (width, height) = (sampler.width, sampler.height);
+    let rows = parallel::map(height, threads, || Tracer::new(scene, tree), |tracer, j| {
+        (0..width).map(|i| trace::pixel(tracer, camera, sampler, i, j, max_bounces)).collect::<Vec<V3>>()
+    });
+    // row 0 is the bottom of the image, a PNG starts at the top
+    let (screen, share) = (Screen::new(), 1.0 / sampler.samples as f64);
+    let pixels = rows.iter().rev().flatten().map(|sum| {
+        let [r, g, b] = (*sum * share).to_array().map(|light| screen.byte(light));
+        Rgb8 { r, g, b }
+    }).collect();
+    Image { width, height, pixels }
+}

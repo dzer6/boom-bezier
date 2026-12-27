@@ -1,0 +1,11 @@
+;; Three teapots on the ground: clay, glass and metal (the world of ch12, without its cups and spheres).
+{:camera {:from [13 2 4] :at [0 0 0] :vfov 20 :aperture 0.1 :focus 20}
+ :models {:teapot {:bpt "../models/teapotrim.bpt" :transform :teapot}}
+ :materials {:ground {:lambertian [0.5 0.5 0.5]}
+             :clay {:lambertian [0.4 0.2 0.1]}
+             :glass {:dielectric 1.5}
+             :steel {:metal [0.7 0.6 0.5]}}
+ :objects [{:sphere {:center [0 -1000 0] :radius 1000} :material :ground}
+           {:model :teapot :at [-4 1 0.5] :scale 1.9 :material :clay}
+           {:model :teapot :at [0 1 0] :scale 1.9 :material :glass}
+           {:model :teapot :at [4 1 -0.5] :scale 1.9 :material :steel}]}

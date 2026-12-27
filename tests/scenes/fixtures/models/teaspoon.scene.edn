@@ -1,0 +1,3 @@
+;; The model viewer with the teaspoon.
+{:include ["../../../../scenes/bpt.scene.edn"]
+ :models {:model {:bpt "../../../../models/teaspoon.bpt"}}}

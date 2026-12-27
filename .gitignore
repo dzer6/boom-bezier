@@ -1,0 +1,18 @@
+.venv
+__pycache__/
+/out/
+*.ppm
+/toolchain
+.DS_Store
+# by-products of LaTeX
+/docs/article/source/main.*
+!/docs/article/source/main.tex
+# this machine's AWS account (tools/aws-launch.sh)
+/tools/aws.env
+# secrets, editors and local tools, just in case
+.env
+*.pem
+*.key
+.idea/
+.vscode/
+.claude/

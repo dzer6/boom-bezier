@@ -1,0 +1,84 @@
+//! The --help text: the options, plus a note on the one engine.
+
+pub const USAGE: &str = "\
+usage: boom-bezier [options]
+  --render-mode surface|pathtrace  (default surface: one ray per pixel, shaded by the normal; it takes about
+                      200 bytes of memory per pixel, 13 GB at 8192x8192)
+  --scene NAME        the scene file scenes/NAME.scene.edn (default ch12):
+                      bpt = one model, seen from the front
+                      showcase = three teapots
+                      ch12 = showcase among random teacups and small spheres
+                      gallery = \"The One Who Looks Back\": a file of porcelain teapots, one copper,
+                                a glass cup and a spoon on dark slate at 2:1
+                      catalogue = textured still life showing every texture and bump kind at 2:1
+                      teatime = copper and glass teapots on a tea table at dusk, at 16:9
+                      everything = every feature of the renderer
+                      example = a small one to start from
+  --scene-file PATH   any other *.scene.edn file, instead of --scene. Format: docs/scene-files.md. Its
+                      :render block gives the defaults of --width, --height, --samples, --max-bounces,
+                      --levels and --seed; an explicit flag wins
+  --output PATH       output PNG (default render.png)
+  --width N           1..8192 (default 480)
+  --height N          1..8192 (default 320)
+  --levels N          2..8 (default 7): each patch's quadtree is split until flat, at most to depth N-1
+  --samples N         pathtrace samples per pixel, >= 1 (default 16)
+  --max-bounces N     pathtrace bounce limit (default 50)
+  --seed N            (default 42)
+  --threads N         render threads, 1..1024 (default 8)
+  --texture TARGET=SPEC  repeatable; textures the scene's objects before rendering
+                      TARGET: floor|spheres|teapots|cups|bodies|all (dielectric objects are skipped;
+                              teapots and cups: the objects of the first and of the second model that the
+                              scene places, where a model turned another way is another one; floor: the spheres of radius 100 and more)
+                      SPEC:   checker:SIZE:R,G,B         3D checker, object space
+                              checker-world:SIZE:R,G,B   3D checker, world space
+                              uvchecker:CELLS:R,G,B      checker in surface (u, v)
+                              marble:SCALE               marble noise, object space
+                              marble-world:SCALE         marble noise, world space
+                              image:PATH[:TILES]         JPEG, repeated TILES times over (u, v)
+                              image-world:PATH:SIZE      JPEG, planar X-Z world, repeats every SIZE
+                              grid:N[:TILES]             procedural N x N grid, tiled as image
+                              grid-world:N:SIZE          procedural N x N grid, planar X-Z world
+                      TILES defaults to 1 (image shown once, clamped); PATH may contain colons
+                      colours R,G,B in [0,1]; the material colour is the first colour
+                      e.g. --texture floor=checker-world:1:0.9,0.9,0.9 --texture teapots=marble:4
+  --bump TARGET=SPEC  repeatable; bump-maps the built scene's objects, after any --texture
+                      TARGET: same as --texture (dielectric objects are skipped)
+                      SPEC:   noise:SCALE:STRENGTH            Perlin height, object space
+                              image:PATH:STRENGTH[:TILES]     JPEG luminance height, surface (u, v)
+                              image-world:PATH:STRENGTH:SIZE  JPEG luminance height, world space
+                              grid:N:STRENGTH[:TILES]         procedural N x N grid height
+                      STRENGTH >= 0 (typical 0.1..1); TILES defaults to 1
+                      e.g. --bump teapots=noise:6:0.5
+  --emissive TARGET=R,G,B  repeatable; makes the built scene's objects emit light (diffuse light)
+                      TARGET: same as --texture (dielectric objects are included)
+                      R,G,B >= 0, may exceed 1 for bright lights; the material keeps any --texture
+                      and --bump, so --texture modulates the emitted colour
+                      e.g. --emissive spheres=4,3,2
+  --sky HR,HG,HB:ZR,ZG,ZB[:INTENSITY]  pathtrace sky for escaped rays (default
+                      1,1,1 : 0.5,0.7,1 and intensity 1). Colour = throughput * intensity *
+                      lerp(horizon, zenith, t), t = 0.5*(dir.y+1); components and intensity >= 0.
+                      A scene file's :band stays, its :stops go.
+                      A red evening sky: --sky 1.0,0.45,0.15:0.35,0.05,0.02
+  --aov LIST          comma-separated depth:PATH.f32 and/or normal:PATH.f32
+                      (paths must not contain commas). depth: the CPU tracer's true primary-ray
+                      z-depth (distance along the view axis, scene units; float32 little-endian,
+                      row 0 = top, NaN = sky), PATH-ids.i32 (hit object index, -1 = none), PATH.json.
+                      normal: the geometric shading normal before bump mapping, 3 float32 per pixel,
+                      OpenCV camera space (x right, y down, z forward), flipped to face the camera
+                      (z < 0), NaN = sky; PATH.json.
+  --aov-only true|false  with --aov: true skips the image render (default false).
+                      Not with --benchmark
+  --benchmark N       N timed repetitions after one warm-up (default 0)
+  --ray-stats         profiling only, no image: trace the primary rays (one per pixel, pixel centre)
+                      single-threaded and print per-ray averages of the tracer's cost counters (root
+                      refinements, their Newton steps and how many converged, node tests, leaves),
+                      scene shape and wall time, then one RAYSTATS line of key=value. With --render-mode
+                      pathtrace it traces every path ray (camera, bounces, all samples) and reports per-path
+                      averages. Not with --benchmark or --aov.
+  --help              print this text
+engine (no options; docs/engine-choices.md): exact box gates on every quadtree node, one scene
+tree over the quadtree parts two levels down (binned SAH, four boxes per node), one adaptive quadtree per patch, and in
+every leaf the gates reach every crossing of the ray (proven by the leaf's flat tile, or else found by
+subdivision with the Krawczyk test), refined by Newton to 1e-9 (object space)
+plus the rounding of its coordinates, and verified on the surface; the nearest crossing wins.
+";

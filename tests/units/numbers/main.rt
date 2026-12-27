@@ -1,0 +1,44 @@
+#![dialect(Rust)]
+// Test of src/io/numbers.rt parse_double / parse_int against exact values (tests/units/numbers/gen.py).
+// usage: test-numbers CASES.txt   -> one FAIL line per mismatch, then the counts
+
+mod io {
+    pub mod edn;
+    pub mod error;
+    pub mod numbers;
+    pub mod jpeg;
+    pub mod paths;
+    pub mod png;
+    pub mod text;
+}
+
+use io::numbers;
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let text = std::fs::read_to_string(&args[1]).unwrap();
+    let (mut n, mut bad) = (0usize, 0usize);
+    for line in text.split('\n') {
+        let f: Vec<&str> = line.split('\t').collect();
+        if f.len() != 3 {
+            continue;
+        }
+        n += 1;
+        let got = if f[0] == "D" {
+            match numbers::parse_double(f[1]) {
+                Some(v) => format!("{:x}", v.to_bits()),
+                None => String::from("none"),
+            }
+        } else {
+            match numbers::parse_int(f[1]) {
+                Some(v) => format!("{}", v),
+                None => String::from("none"),
+            }
+        };
+        if got != f[2] {
+            bad += 1;
+            println!("FAIL {} '{}': should be {}, is {}", f[0], f[1], f[2], got);
+        }
+    }
+    println!("numbers: {} cases, {} mismatches", n, bad);
+}

@@ -1,0 +1,247 @@
+//! Materials: what a surface looks like, and which way a ray leaves it.
+
+use crate::math::libm::{self, max, min};
+use crate::math::rng::PathNumbers;
+use crate::math::vec3::{Axis, V3};
+use crate::shading::bump::{self, Bump};
+use crate::shading::lamps::Lamps;
+use crate::shading::perlin::Perlin;
+use crate::shading::texture::{self, HitPoint, Texture};
+use std::f64::consts::{PI, TAU};
+use std::sync::Arc;
+
+/// How a material scatters, with its own parameter.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum MatKind {
+    Lambertian,
+    Metal { fuzz: f64 },
+    Dielectric { index: f64, fuzz: f64 },
+    Emissive,
+}
+
+#[derive(Clone)]
+pub struct Material {
+    pub kind: MatKind,
+    pub albedo: V3,
+    /// None = the solid albedo
+    pub texture: Option<Arc<Texture>>,
+    pub bump: Option<Arc<Bump>>,
+    /// what lies on glass: as bright as the chance that light from outside meets it
+    pub dust: Option<Arc<Texture>>,
+}
+
+impl Material {
+    fn new(kind: MatKind, albedo: V3) -> Material {
+        Material { kind, albedo, texture: None, bump: None, dust: None }
+    }
+
+    pub fn is_glass(&self) -> bool {
+        matches!(self.kind, MatKind::Dielectric { .. })
+    }
+
+    /// The colour at the hit: the texture's, or the solid albedo.
+    fn colour(&self, perlin: &Perlin, at: &HitPoint) -> V3 {
+        match &self.texture {
+            None => self.albedo,
+            Some(texture) => texture::albedo(perlin, texture, self.albedo, at),
+        }
+    }
+
+    /// The normal n, tilted by the bump.
+    fn tilted(&self, perlin: &Perlin, at: &HitPoint, n: V3) -> V3 {
+        self.bump.as_ref().map_or(n, |bump| bump::bumped(perlin, bump, at, n))
+    }
+
+    /// What becomes of a ray that arrives at the hit, where the surface has the normal n. On matte it
+    /// may leave towards the lamps, if any are given.
+    pub fn scatter(&self, perlin: &Perlin, lamps: Option<&Lamps>, direction: V3, at: &HitPoint, n: V3, rng: &mut PathNumbers) -> Outcome {
+        // matte and metal look the same from both sides: their normals are turned to the ray's side
+        let side = if direction.dot(n) > 0.0 { -1.0 } else { 1.0 };
+        let (direction, colour) = match self.kind {
+            MatKind::Emissive => return Outcome::Emitted(self.colour(perlin, at)),
+            MatKind::Lambertian => {
+                let matte = Matte { n: side * n, tilted: side * self.tilted(perlin, at, n) };
+                return matte.scatter(self.colour(perlin, at), at.p, lamps, rng);
+            }
+            MatKind::Metal { fuzz } => match scatter_metal(direction, side * self.tilted(perlin, at, n), fuzz, rng) {
+                Some(mirrored) => (above(mirrored, side * n), self.colour(perlin, at)),
+                None => return Outcome::Absorbed,
+            },
+            // glass has no colour, whatever its texture, and no bumps
+            MatKind::Dielectric { index, fuzz } => {
+                if let Some(dust) = self.dust.as_ref().filter(|_| side > 0.0) {
+                    let light = texture::albedo(perlin, dust, V3::ONE, at);
+                    let chance = min(1.0, light.largest());
+                    if rng.one() < chance {
+                        return Matte { n, tilted: n }.scatter(light / chance, at.p, lamps, rng);
+                    }
+                }
+                (scatter_rough_glass(direction, side * n, side, index, fuzz, rng), V3::ONE)
+            }
+        };
+        Outcome::Scattered { direction, colour, weight: 1.0 }
+    }
+}
+
+/// What becomes of a ray at a surface.
+pub enum Outcome {
+    Emitted(V3),
+    Absorbed,
+    /// `weight`: how likely this direction is by the surface alone, over how likely it was with some rays aimed at lamps
+    Scattered { direction: V3, colour: V3, weight: f64 },
+}
+
+pub fn lambertian(albedo: V3) -> Material {
+    Material::new(MatKind::Lambertian, albedo)
+}
+
+pub fn metal(albedo: V3, fuzz: f64) -> Material {
+    Material::new(MatKind::Metal { fuzz }, albedo)
+}
+
+pub fn dielectric(index: f64, fuzz: f64) -> Material {
+    Material::new(MatKind::Dielectric { index, fuzz }, V3::ONE)
+}
+
+pub fn emissive(colour: V3) -> Material {
+    Material::new(MatKind::Emissive, colour)
+}
+
+// ---------------------------------------------------------------- scattering
+
+/// A matte surface (Lambert): the light it sends in a direction grows with its cosine to the normal, here the normal tilted
+/// by a bump. What that would send into the surface, whose own normal is n, is turned up.
+struct Matte {
+    n: V3,
+    tilted: V3,
+}
+
+impl Matte {
+    /// A direction, its cosine the square root of a uniform number.
+    fn direction(&self, [turn, height]: [f64; 2]) -> V3 {
+        above(around(self.tilted, height.sqrt(), turn), self.n)
+    }
+
+    /// How dense `direction` makes the direction d, per solid angle.
+    fn density(&self, d: V3) -> f64 {
+        (max(0.0, d.dot(self.tilted)) + max(0.0, reflect(d, self.n).dot(self.tilted))) / PI
+    }
+
+    /// A ray leaves the point p of a surface of this colour. A part of the rays is aimed at the lamps. (The first number
+    /// decides which: with another one for that, the samples would no longer share either kind of direction evenly.)
+    fn scatter(&self, colour: V3, p: V3, lamps: Option<&Lamps>, rng: &mut PathNumbers) -> Outcome {
+        let [x, y] = rng.pair();
+        let Some(aim) = lamps.and_then(|lamps| lamps.seen_from(p, self.n)) else {
+            return Outcome::Scattered { direction: self.direction([x, y]), colour, weight: 1.0 };
+        };
+        let others = 1.0 - aim.share;
+        let aimed = (x < aim.share).then(|| aim.direction([x / aim.share, y])).flatten();
+        let d = aimed.unwrap_or_else(|| self.direction([(x - aim.share) / others, y]));
+        let matte = self.density(d);
+        // (where a tilted surface sends nothing the weight is 0, or even 0 / 0)
+        if d.dot(self.n) <= 0.0 || matte <= 0.0 {
+            return Outcome::Absorbed;
+        }
+        Outcome::Scattered { direction: d, colour, weight: matte / (others * matte + aim.share * aim.density(d)) }
+    }
+}
+
+/// A random point of the unit ball.
+fn in_unit_ball(rng: &mut PathNumbers) -> V3 {
+    let [turn, height] = rng.pair();
+    // the largest of three uniform numbers spreads like the distance from the centre
+    let [a, b] = rng.pair();
+    max(max(a, b), rng.one()) * around(Axis::Y.direction(), 2.0 * height - 1.0, turn)
+}
+
+/// The unit vector at this cosine from the unit vector n, turned around n by a part of a circle.
+pub fn around(n: V3, cosine: f64, turn: f64) -> V3 {
+    let (sin, cos) = libm::sin_cos(TAU * turn);
+    // any axis far from n; the rule must not tie on the usual normals, those along an axis
+    let aside = if n.x.abs() < 0.9 { Axis::X } else { Axis::Y };
+    let across = aside.direction().cross(n).unit();
+    let sine = max(0.0, 1.0 - cosine * cosine).sqrt();
+    cosine * n + sine * (cos * across + sin * n.cross(across))
+}
+
+/// The direction, turned up when a tilted normal sent it into the surface, whose own normal is n: nothing passes through
+/// matte or metal.
+fn above(direction: V3, n: V3) -> V3 {
+    if direction.dot(n) < 0.0 { reflect(direction, n) } else { direction }
+}
+
+/// Metal scatter: the mirror direction, blurred by `fuzz`; None when that points into the surface.
+fn scatter_metal(direction: V3, n: V3, fuzz: f64, rng: &mut PathNumbers) -> Option<V3> {
+    let mut reflected = reflect(direction.unit(), n);
+    if fuzz > 0.0 {
+        reflected += in_unit_ball(rng) * fuzz;
+    }
+    (reflected.dot(n) > 0.0).then_some(reflected)
+}
+
+/// The normal of one of the tiny faces that a rough surface is made of: `fuzz` is the tangent of the angle that half of them
+/// stay below (Trowbridge and Reitz 1975, GGX).
+fn grain(n: V3, fuzz: f64, rng: &mut PathNumbers) -> V3 {
+    let [turn, part] = rng.pair();
+    around(n, 1.0 / (1.0 + fuzz * fuzz * part / (1.0 - part)).sqrt(), turn)
+}
+
+/// Glass whose surface is made of tiny faces; `facing` is its normal on the ray's side, `side` is -1 from inside.
+fn scatter_rough_glass(direction: V3, facing: V3, side: f64, index: f64, fuzz: f64, rng: &mut PathNumbers) -> V3 {
+    let face = if fuzz > 0.0 { grain(facing, fuzz, rng) } else { facing };
+    // no ray meets a face from behind
+    let face = if direction.dot(face) > 0.0 { facing } else { face };
+    let scattered = scatter_dielectric(direction, side * face, index, rng);
+    // what a face mirrors stays on this side of the whole surface, what it lets through goes to the other
+    if (scattered.dot(face) < 0.0) == (scattered.dot(facing) < 0.0) { scattered } else { reflect(scattered, facing) }
+}
+
+/// Dielectric scatter: refracted or reflected, by a coin with Fresnel's odds. The coin is drawn only when the ray can
+/// refract.
+fn scatter_dielectric(direction: V3, n: V3, index: f64, rng: &mut PathNumbers) -> V3 {
+    let (outward, ratio) = if direction.dot(n) > 0.0 { (-n, index) } else { (n, 1.0 / index) };
+    if let Some(refracted) = refract(direction, outward, ratio) {
+        if rng.one() >= mirrored(-direction.unit().dot(outward), -refracted.dot(outward), ratio) {
+            return refracted;
+        }
+    }
+    reflect(direction, n)
+}
+
+fn reflect(v: V3, n: V3) -> V3 {
+    v - n * (2.0 * v.dot(n))
+}
+
+/// Snell's law for the ratio of the two indices; None on total reflection.
+fn refract(v: V3, n: V3, ratio: f64) -> Option<V3> {
+    let v = v.unit();
+    let along = v.dot(n);
+    let discriminant = 1.0 - ratio * ratio * (1.0 - along * along);
+    (discriminant > 0.0).then(|| (v - n * along) * ratio - n * discriminant.sqrt())
+}
+
+/// The part of the light that is mirrored where it comes in and goes on at these cosines to the normal, for the ratio of the two
+/// indices: the mean of the two polarisations (Fresnel).
+fn mirrored(into: f64, out: f64, ratio: f64) -> f64 {
+    let across = (ratio * into - out) / (ratio * into + out);
+    let along = (ratio * out - into) / (ratio * out + into);
+    0.5 * (across * across + along * along)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::math::rng::PixelSampler;
+
+    /// Half of the faces are tilted by less than the angle whose tangent is `fuzz`.
+    #[test]
+    fn fuzz_is_the_middle_tilt() {
+        let n = V3::ONE.unit();
+        let sampler = PixelSampler { seed: 1, samples: 4096, width: 1, height: 1 };
+        let flatter = (0..4096).filter(|&k| {
+            let cosine = grain(n, 0.3, &mut sampler.sample(0, 0, k).0).dot(n);
+            (1.0 - cosine * cosine).sqrt() / cosine < 0.3
+        }).count();
+        assert!((2040..=2056).contains(&flatter), "{flatter}");
+    }
+}

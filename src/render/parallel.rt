@@ -1,0 +1,33 @@
+//! The thread pool of every render: numbered jobs handed out one by one to a fixed number of threads,
+//! no more than there are jobs.
+
+use std::lang::rust::native::thread;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// run(worker, job) of every job below `jobs`, in job order. Each thread has one worker, made by `worker`.
+pub fn map<W, T: Send>(jobs: usize, threads: usize, worker: impl Fn() -> W + Sync, run: impl Fn(&mut W, usize) -> T + Sync) -> Vec<T> {
+    let next = AtomicUsize::new(0);
+    let (next, worker, run) = (&next, &worker, &run);
+    let parts: Vec<Vec<(usize, T)>> = thread::scope(|scope| {
+        let handles: Vec<_> = (0..threads.min(jobs)).map(|_| scope.spawn(move || {
+            let mut worker = worker();
+            let mut done = Vec::new();
+            loop {
+                let job = next.fetch_add(1, Ordering::Relaxed);
+                if job >= jobs {
+                    return done;
+                }
+                done.push((job, run(&mut worker, job)));
+            }
+        })).collect();
+        // the harnesses' rustc rewrite keys on this line (Rattle's join returns T, Rust's a Result)
+        let mut all = Vec::new();
+        for h in handles {
+            all.push(h.join());
+        }
+        all
+    });
+    let mut done: Vec<(usize, T)> = parts.into_iter().flatten().collect();
+    done.sort_by_key(|(job, _)| *job);
+    done.into_iter().map(|(_, result)| result).collect()
+}

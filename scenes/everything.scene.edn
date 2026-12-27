@@ -1,0 +1,57 @@
+;; One scene with nearly every feature (rough and dusty glass are in teatime): path tracing, depth of field, sky gradient stops,
+;; image/marble/checker/uv-checker/grid textures, noise bump, emissive light, lambertian/metal/glass,
+;; Bezier models (teapot, teacup, raw teaspoon .bpt), taper deform, FreeForm rounded box with twist,
+;; Coons patch, platonic solids, lathe shapes (cone, capped cylinder, torus), OBJ and RIB models.
+{:camera {:from [0 6 17] :at [0 0.8 0] :vfov 40 :aperture 0.08 :focus 15.5}
+ :sky {:stops [[0.0 [1 0.65 0.35]] [0.4 [0.95 0.9 1]] [1.0 [0.15 0.3 0.85]]] :intensity 1.2}
+ :models {:teapot {:bpt "../models/teapotrim.bpt" :transform :teapot}
+          :cup {:bpt "../models/teacup.bpt" :transform :teacup}
+          :spoon {:bpt "../models/teaspoon.bpt"}
+          :o {:obj "../models/two.obj"}
+          :r {:rib "../models/t.rib"}}
+ :textures {:wood {:image "../models/textures/wood.jpg" :size 3}
+            :earth {:image "../models/textures/earth.jpg"}
+            :mar {:marble 2.0}
+            :uvc {:uv-checker 8 :color [0.05 0.25 0.6]}
+            :chk {:checker 0.4 :color [0.9 0.85 0.1] :world false}
+            :grd {:grid 6 :tiles 2}}
+ :bumps {:n {:noise 6 :strength 0.25}}
+ :materials {:floor {:lambertian [1 1 1] :texture :wood :bump :n}
+             :marble-steel {:metal [0.85 0.85 0.85] :fuzz 0.03 :texture :mar}
+             :glass {:dielectric 1.5}
+             :mirror {:metal [0.95 0.95 0.95]}
+             :copper {:metal [0.8 0.45 0.3] :fuzz 0.15}
+             :uv {:lambertian [0.95 0.95 0.95] :texture :uvc}
+             :earth {:lambertian [1 1 1] :texture :earth}
+             :check {:lambertian [0.8 0.1 0.1] :texture :chk}
+             :grid {:lambertian [1 1 1] :texture :grd}
+             :clay {:lambertian [0.75 0.35 0.2]}
+             :jade {:lambertian [0.2 0.6 0.4] :bump :n}
+             :light {:emissive [1 0.8 0.55] :intensity 4}}
+ :objects [{:sphere {:center [0 -1000 0] :radius 1000} :material :floor}
+           ;; the subject: teapots and teacups (Bezier .bpt models), a raw teaspoon
+           {:model :teapot :at [0 1 1] :rotate [0 -20 0] :scale 2.4 :material :glass}
+           {:model :teapot :at [-4 1 2.2] :rotate [0 35 0] :scale 2.0 :material :marble-steel}
+           {:model :teapot :at [4 1 2.2] :rotate [0 -35 0] :scale 2.0
+            :deform [{:taper {:axis :y :factor 0.3}}] :material :uv}
+           {:model :cup :at [-7 0.6 3.5] :scale 1.3 :material :copper}
+           {:model :cup :at [7 0.6 3.5] :scale 1.3 :material :earth}
+           {:model :cup :at [-2 0.5 5.2] :scale 1.1 :material :jade}
+           {:model :cup :at [2 0.5 5.2] :scale 1.1 :material :check}
+           {:model :spoon :at [0 0.25 6.2] :rotate [0 90 0] :scale 0.9 :material :mirror}
+           ;; behind: spheres, solids, FreeForm box, lathe shapes, light, OBJ and RIB, a Coons panel
+           {:sphere {:center [-7.5 1 -3] :radius 1} :material :earth}
+           {:shape :icosahedron :scale 1.1 :at [-5.2 1.1 -3] :rotate [10 20 30] :material :copper}
+           {:shape :rounded-box :size [1.6 1.2 0.8] :radius 0.2 :at [-3 1 -3]
+            :deform [{:twist {:axis :z :angle 45}} {:taper {:axis :y :factor 0.5}}] :material :jade}
+           {:sphere {:center [-0.8 1 -3] :radius 1} :material :mirror}
+           {:shape :torus :R 0.8 :r 0.25 :at [1.4 1.2 -3] :rotate [70 0 0] :material :light}
+           {:shape :dodecahedron :scale 0.9 :at [3.4 0.8 -3] :rotate [10 20 30] :material :check}
+           {:shape :cone :r 0.6 :h 1.4 :at [5.2 0 -3] :material :clay}
+           {:shape :cylinder :r 0.55 :h 1.1 :capped true :at [7 0 -3] :material :check}
+           {:model :o :at [-2.5 0.7 -6] :scale 1.0 :material :clay}
+           {:shape :tetrahedron :scale 1.0 :at [0 0.6 -6] :rotate [0 30 0] :material :mirror}
+           {:model :r :at [2.5 0.8 -6] :scale 1.1 :material :copper}
+           {:shape :coons :c0 [[0 0 0] [0 1 0.4] [0 2 0.4] [0 3 0]] :c1 [[8 0 0] [8 1 -0.4] [8 2 -0.4] [8 3 0]]
+            :d0 [[0 0 0] [2.7 0 0.8] [5.3 0 0.8] [8 0 0]] :d1 [[0 3 0] [2.7 3 -0.8] [5.3 3 -0.8] [8 3 0]]
+            :at [-4 0 -9] :material :grid}]}

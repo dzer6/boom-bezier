@@ -1,0 +1,173 @@
+//! `Tile`, a flat cell of a patch to first order: the parallelogram centre + s along_u + t along_v, how far the surface
+//! lies from it, and how far its slopes differ from along_u and along_v. It decides most cells without the patch: the
+//! leaves of Barth and Stuerzlinger ("Efficient ray tracing for Bezier and B-spline surfaces", 1993) with the proof of
+//! Toth ("On ray tracing parametric surfaces", SIGGRAPH 1985).
+
+use crate::bezier::patch::{Cell, Patch, Powers};
+use crate::bezier::roots::Verdict;
+use crate::math::libm::max;
+use crate::math::ray::Ray;
+use crate::math::vec3::V3;
+
+/// The slopes are bounded over the cell grown by GROW of its width on each side, so that a crossing on the cell's border
+/// is proven too.
+const GROW: f64 = 0.2;
+
+/// For (s, t) in [-1/2, 1/2]^2; f32, since `off` and `bend` hold the rounding.
+#[derive(Clone, Copy)]
+pub struct Tile {
+    centre: [f32; 3],
+    along_u: [f32; 3],
+    along_v: [f32; 3],
+    /// the surface over the cell is this near to the parallelogram, point by point
+    off: f32,
+    /// and over the grown cell the parallelogram is this near to any other with two slopes of the surface from there
+    bend: f32,
+}
+
+impl Tile {
+    pub fn of(patch: &Patch, cell: Cell) -> Tile {
+        let size = 1.0 + 2.0 * GROW;
+        let grown = patch.restrict(Cell { u0: cell.u0 - GROW * cell.w, v0: cell.v0 - GROW * cell.w, w: size * cell.w });
+        let middle = Powers::of(&grown).at(0.5, 0.5);
+        let (along_u, along_v) = (middle.su / size, middle.sv / size);
+        let own = patch.restrict(cell);
+        let (mut off, mut bend_u, mut bend_v) = (0.0, 0.0, 0.0);
+        for i in 0..4 {
+            for j in 0..4 {
+                let (s, t) = (i as f64 / 3.0 - 0.5, j as f64 / 3.0 - 0.5);
+                off = max(off, (own.rows[i][j] - (middle.s + s * along_u + t * along_v)).length());
+                if i < 3 {
+                    bend_u = max(bend_u, (3.0 * (grown.rows[i + 1][j] - grown.rows[i][j]) - middle.su).length());
+                }
+                if j < 3 {
+                    bend_v = max(bend_v, (3.0 * (grown.rows[i][j + 1] - grown.rows[i][j]) - middle.sv).length());
+                }
+            }
+        }
+        let rounding = 1e-6 * (1.0 + middle.s.length() + middle.su.length() + middle.sv.length());
+        let short = |v: V3| v.to_array().map(|x| x as f32);
+        Tile { centre: short(middle.s), along_u: short(along_u), along_v: short(along_v),
+               off: (off + rounding) as f32, bend: (0.5 * (bend_u + bend_v) + rounding) as f32 }
+    }
+
+    /// What the tile alone tells of the crossings of the ray's line with the cell.
+    pub fn verdict(&self, ray: &Ray) -> Verdict {
+        let long = |v: [f32; 3]| V3::from(v.map(f64::from));
+        let (centre, along_u, along_v) = (long(self.centre), long(self.along_u), long(self.along_v));
+        // the line crosses the parallelogram's plane at (s, t) / det, by Cramer's rule
+        let to_ray = ray.origin - centre;
+        let (across_u, across_v) = (ray.dir.cross(along_v), along_u.cross(ray.dir));
+        let det = along_u.dot(across_u);
+        let (s, t) = (to_ray.dot(across_u), to_ray.dot(across_v));
+        // moving the plane by `shift` moves s by at most shift |across_u|, and t likewise
+        let (shift_s, shift_t) = (across_u.length(), across_v.length());
+        // so |s| and |t| are at most these when (s, t) / det is within `half` of the centre after such a move
+        let largest = |half: f64, shift: f64| (half * det.abs() + shift * shift_s, half * det.abs() + shift * shift_t);
+        // (both tests are strict: a cell without slopes, or one that is not finite, passes neither)
+        let (s_most, t_most) = largest(0.5, self.off as f64);
+        if s.abs() > s_most || t.abs() > t_most {
+            return Verdict::NoRoot;
+        }
+        // the Krawczyk test (roots.rt) on the grown cell
+        let (s_most, t_most) = largest(0.5 + GROW, -self.bend as f64);
+        if s.abs() < s_most && t.abs() < t_most {
+            return Verdict::OneRoot(0.5 + s / det, 0.5 + t / det);
+        }
+        Verdict::Unknown
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::math::lanes::tests::rays;
+    use crate::math::vec3::v3;
+
+    /// Patches that try each part of the bounds: waves, near and far from the origin; a bend along u alone and v alone; a
+    /// flat square whose slopes are zero in the middle.
+    fn patches() -> [Patch; 5] {
+        let wave = |i: usize, j: usize| v3(i as f64, j as f64 + 0.1 * (i * i) as f64, ((i * 5 + j * 3) % 4) as f64 * 0.2);
+        let (bend, cube) = ([0.0, 0.0, 1.0, 3.0], [-1.0, 1.0, -1.0, 1.0]);
+        [Patch::from_fn(wave), Patch::from_fn(|i, j| wave(i, j) + V3::splat(1000.0)),
+         Patch::from_fn(|i, j| v3(i as f64, j as f64, bend[i])), Patch::from_fn(|i, j| v3(i as f64, j as f64, bend[j])),
+         Patch::from_fn(|i, j| v3(cube[i], cube[j], 0.0))]
+    }
+
+    /// 8 x 8 points of a cell, from `beside` the cell to as far on the other side: (s, t) and the surface there.
+    fn points(patch: &Patch, cell: Cell, beside: f64) -> Vec<(f64, f64, V3)> {
+        let powers = Powers::of(patch);
+        let along = |k: usize| k as f64 / 7.0 * (1.0 + 2.0 * beside) - beside;
+        (0..64).map(|k| (along(k % 8), along(k / 8))).map(|(s, t)| {
+            let (u, v) = cell.at(s, t);
+            (s, t, powers.at(u, v).s)
+        }).collect()
+    }
+
+    fn each_cell(beside: f64, test: impl Fn(&Tile, &[(f64, f64, V3)])) {
+        for patch in patches() {
+            for cell in [Cell::WHOLE, Cell { u0: 0.25, v0: 0.5, w: 0.125 }, Cell { u0: 0.875, v0: 0.0, w: 0.125 }] {
+                test(&Tile::of(&patch, cell), &points(&patch, cell, beside));
+            }
+        }
+    }
+
+    /// A line through a point of the cell: the tile never calls it a miss, and a crossing it proves is that point.
+    #[test]
+    fn no_crossing_is_lost() {
+        each_cell(0.0, |tile, points| for &(s, t, p) in points {
+            for Ray { dir, .. } in rays().into_iter().filter(|ray| ray.dir != V3::ZERO) {
+                match tile.verdict(&Ray::new(p - 2.0 * dir, dir)) {
+                    Verdict::NoRoot => panic!("lost the crossing at {} {} along {:?}", s, t, dir),
+                    Verdict::OneRoot(a, b) => assert!((a - s).abs() < 0.5 && (b - t).abs() < 0.5, "{} {} is not {} {}", a, b, s, t),
+                    Verdict::Unknown => {}
+                }
+            }
+        });
+    }
+
+    /// A line through two points of the grown cell: the tile never proves one crossing.
+    #[test]
+    fn two_crossings_are_not_one() {
+        each_cell(GROW, |tile, points| for &(s, t, p) in points {
+            for &(a, b, q) in points.iter().filter(|other| (other.0, other.1) != (s, t)) {
+                let ray = Ray::new(p + 2.0 * (p - q), q - p);
+                assert!(!matches!(tile.verdict(&ray), Verdict::OneRoot(..)), "one crossing at {} {} and {} {}", s, t, a, b);
+            }
+        });
+    }
+
+    /// Most of the crossings with a small cell are proven, or the tiles would be of no use.
+    #[test]
+    fn most_crossings_are_proven() {
+        let (patch, cell) = (&patches()[0], Cell { u0: 0.25, v0: 0.5, w: 0.0625 });
+        let (tile, dirs) = (Tile::of(patch, cell), rays().into_iter().map(|ray| ray.dir).filter(|&dir| dir != V3::ZERO));
+        let proven: Vec<bool> = dirs.flat_map(|dir| points(patch, cell, 0.0).into_iter().map(move |(_, _, p)| Ray::new(p - 2.0 * dir, dir)))
+            .map(|ray| matches!(tile.verdict(&ray), Verdict::OneRoot(..))).collect();
+        let share = proven.iter().filter(|&&one| one).count() as f64 / proven.len() as f64;
+        assert!(share > 0.6, "{}", share);
+    }
+
+    /// A bowl, which bends along u and along v: `off` and `bend` are what they say at every point of a grid.
+    #[test]
+    fn the_surface_stays_within_its_bounds() {
+        let square = [0.0, 0.0, 1.0 / 3.0, 1.0];
+        let bowl = Patch::from_fn(|i, j| v3(i as f64 / 3.0, j as f64 / 3.0, square[i] + square[j]));
+        let (tile, powers) = (Tile::of(&bowl, Cell::WHOLE), Powers::of(&bowl));
+        let long = |v: [f32; 3]| V3::from(v.map(f64::from));
+        let (centre, along_u, along_v) = (long(tile.centre), long(tile.along_u), long(tile.along_v));
+        let grid = |reach: f64| (0..121).map(move |k: usize| (reach * ((k % 11) as f64 / 5.0 - 1.0), reach * ((k / 11) as f64 / 5.0 - 1.0)));
+        for (s, t) in grid(0.5) {
+            let gap = (powers.at(0.5 + s, 0.5 + t).s - (centre + s * along_u + t * along_v)).length();
+            assert!(gap <= tile.off as f64, "{} at {} {}", gap, s, t);
+        }
+        let reach = 0.5 + GROW;
+        for (s, t) in grid(reach) {
+            let su = powers.at(0.5 + s, 0.5 + t).su;
+            for sv in grid(reach).map(|(s, t)| powers.at(0.5 + s, 0.5 + t).sv) {
+                let gap = (reach * (su - along_u) + reach * (sv - along_v)).length();
+                assert!(gap <= tile.bend as f64, "{} between slopes, bound {}", gap, tile.bend);
+            }
+        }
+    }
+}

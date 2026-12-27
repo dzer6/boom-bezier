@@ -1,0 +1,338 @@
+#![dialect(Rust)]
+//! `Val`: an EDN value with the key path and the source position that led to it, and the typed readers
+//! (`num`, `vec3`, `allow_only`, ...) whose errors name both.
+
+use crate::io::edn::{Entry, Pos, Value};
+use crate::io::error::{Error, Failure, Result, SceneFile};
+use crate::io::numbers::double_str;
+use crate::math::vec3::V3;
+use std::collections::HashMap;
+
+/// A value of a parsed document, with the path of keys/indices that led to it and its source
+/// position, for errors. It borrows the document, so reading a child copies no subtree.
+#[derive(Clone, Drop)]
+pub struct Val<'a> {
+    v: &'a Value,
+    path: String,
+    pos: Option<Pos>,
+    src: &'a str,
+}
+
+/// A Val that owns its value: a definition kept after its document is dropped (file.rt's `Def`).
+#[derive(Clone, Drop)]
+pub struct OwnedVal {
+    v: Value,
+    path: String,
+    pos: Option<Pos>,
+    src: String,
+}
+
+impl OwnedVal {
+    pub fn view(&self) -> Val<'_> {
+        Val { v: &self.v, path: self.path.clone(), pos: self.pos, src: &self.src }
+    }
+}
+
+fn pos_of(v: &Value) -> Option<Pos> {
+    match v {
+        Value::Map { pos, .. } | Value::List { pos, .. } => Some(*pos),
+        _ => None,
+    }
+}
+
+fn kind_of(v: &Value) -> String {
+    match v {
+        Value::Nil => "nil".to_string(),
+        Value::Map { .. } => "a map".to_string(),
+        Value::List { .. } => "a vector".to_string(),
+        Value::Keyword(n) => format!("keyword :{}", n),
+        Value::Str(_) => "a string".to_string(),
+        Value::Long(x) => format!("number {}", x),
+        Value::Double(x) => format!("number {}", double_str(*x)),
+        Value::Bool(b) => format!("boolean {}", b),
+    }
+}
+
+fn join_path(a: &str, b: &str) -> String {
+    if a.len() == 0 { b.to_string() } else { format!("{} {}", a, b) }
+}
+
+/// Edit distance (insert, delete, substitute), two-row dynamic programme.
+fn levenshtein(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    let mut cur = vec![0usize; b.len() + 1];
+    for (i, ca) in a.chars().enumerate() {
+        cur[0] = i + 1;
+        for j in 1..=b.len() {
+            let sub = prev[j - 1] + (ca != b[j - 1]) as usize;
+            cur[j] = sub.min((prev[j] + 1).min(cur[j - 1] + 1));
+        }
+        std::mem::swap(&mut prev, &mut cur);
+    }
+    prev[b.len()]
+}
+
+/// ` (did you mean :NAME?)` for the allowed name closest by edit distance (< 3, the first minimal one), else nothing.
+pub fn did_you_mean(name: &str, allowed: &[&str]) -> String {
+    allowed.iter().map(|a| (levenshtein(name, a), a)).filter(|(d, _)| *d < 3).min_by_key(|(d, _)| *d)
+        .map_or(String::new(), |(_, a)| format!(" (did you mean :{}?)", a))
+}
+
+impl<'a> Val<'a> {
+    /// The top-level value of a document read from `src`.
+    pub fn root(v: &'a Value, src: &'a str) -> Val<'a> {
+        Val { v, path: String::new(), pos: pos_of(v), src }
+    }
+
+    pub fn to_owned_val(&self) -> OwnedVal {
+        OwnedVal { v: self.v.clone(), path: self.path.clone(), pos: self.pos, src: self.src.to_string() }
+    }
+
+    /// A value found inside this one: at its own position (maps, vectors) or else at `at` (its key or item start).
+    fn child(&self, v: &'a Value, path: String, at: Pos) -> Val<'a> {
+        Val { v, path, pos: Some(pos_of(v).unwrap_or(at)), src: self.src }
+    }
+
+    /// A key of this map, for an error about the key itself.
+    fn key(&self, k: &'a Value, path: String, at: Pos) -> Val<'a> {
+        Val { v: k, path, pos: Some(at), src: self.src }
+    }
+
+    pub fn location(&self) -> String {
+        self.pos.map_or("?".to_string(), |p| format!("{}:{}:{}", self.src, p.line, p.col))
+    }
+
+    pub fn error(&self, detail: &str) -> Error {
+        let w = self.location();
+        if self.path.is_empty() {
+            SceneFile(format!("{}: {}", w, detail))
+        } else {
+            SceneFile(format!("{}: {}: {}", w, self.path, detail))
+        }
+    }
+
+    /// `result`, its failure as an error of this value, which asked for it.
+    pub fn blamed<T>(&self, result: Result<T>) -> Result<T> {
+        result.map_err(|e| if let Failure(detail) = &e { self.error(detail) } else { e })
+    }
+
+    pub fn is_map(&self) -> bool {
+        matches!(*self.v, Value::Map { .. })
+    }
+    pub fn is_keyword(&self) -> bool {
+        matches!(*self.v, Value::Keyword(_))
+    }
+    pub fn is_number(&self) -> bool {
+        matches!(*self.v, Value::Long(_) | Value::Double(_))
+    }
+    pub fn kind(&self) -> String {
+        kind_of(self.v)
+    }
+
+    /// The entries of this map, else the "expected a map" error.
+    fn map(&self) -> Result<&'a Vec<Entry>> {
+        match self.v {
+            Value::Map { entries, .. } => Ok(entries),
+            _ => Err(self.error(&format!("expected a map, got {}", self.kind()))),
+        }
+    }
+
+    /// the entry :key of this map, None when absent (a present nil is Some)
+    pub fn get(&self, key: &str) -> Result<Option<Val<'a>>> {
+        Ok(self.map()?.iter().find(|e| matches!(&e.key, Value::Keyword(n) if n == key))
+            .map(|e| self.child(&e.value, join_path(&self.path, &format!(":{}", key)), e.key_pos)))
+    }
+
+    pub fn req(&self, key: &str) -> Result<Val<'a>> {
+        self.get(key)?.ok_or_else(|| self.error(&format!("missing :{}", key)))
+    }
+
+    /// The entry :key read by `read`, None when absent.
+    pub fn opt<T>(&self, key: &str, read: impl Fn(&Val<'a>) -> Result<T>) -> Result<Option<T>> {
+        self.get(key)?.map(|v| read(&v)).transpose()
+    }
+
+    /// Of these keys, the ones this map has.
+    pub fn present(&self, keys: &[&'static str]) -> Result<Vec<&'static str>> {
+        let mut present = Vec::new();
+        for &key in keys {
+            if self.get(key)?.is_some() {
+                present.push(key);
+            }
+        }
+        Ok(present)
+    }
+
+    /// The name of an entry of this map, whose keys must be keywords.
+    fn name_of(&self, e: &'a Entry) -> Result<&'a str> {
+        match &e.key {
+            Value::Keyword(name) => Ok(name),
+            k => Err(self.key(k, self.path.clone(), e.key_pos).error(&format!("map keys must be keywords, got {}", kind_of(k)))),
+        }
+    }
+
+    /// The entries of this map in file order.
+    pub fn entries(&self) -> Result<Vec<(String, Val<'a>)>> {
+        self.map()?.iter().map(|e| {
+            let name = self.name_of(e)?;
+            Ok((name.to_string(), self.child(&e.value, join_path(&self.path, &format!(":{}", name)), e.key_pos)))
+        }).collect()
+    }
+
+    /// Every key must be in `allowed`; an unknown one names its new spelling (`renamed`,
+    /// the last matching pair) or else the closest allowed key.
+    pub fn allow_only_renamed(&self, renamed: &[(&str, &str)], allowed: &[&str]) -> Result<()> {
+        for e in self.map()? {
+            let name = self.name_of(e)?;
+            if allowed.contains(&name) {
+                continue;
+            }
+            let tail = match renamed.iter().rev().find(|r| r.0 == name) {
+                Some(r) => format!(" (renamed: use :{})", r.1),
+                None => did_you_mean(name, allowed),
+            };
+            let key = self.key(&e.key, join_path(&self.path, &format!(":{}", name)), e.key_pos);
+            return Err(key.error(&format!("unknown key :{}{}", name, tail)));
+        }
+        Ok(())
+    }
+
+    pub fn allow_only(&self, allowed: &[&str]) -> Result<()> {
+        self.allow_only_renamed(&[], allowed)
+    }
+
+    pub fn list(&self) -> Result<Vec<Val<'a>>> {
+        match self.v {
+            Value::List { items, .. } => Ok(items.iter().enumerate()
+                .map(|(i, item)| self.child(&item.value, format!("{}[{}]", self.path, i), item.pos))
+                .collect()),
+            _ => Err(self.error(&format!("expected a vector, got {}", self.kind()))),
+        }
+    }
+
+    pub fn num(&self) -> Result<f64> {
+        match self.v {
+            Value::Long(x) => Ok(*x as f64),
+            Value::Double(x) => Ok(*x),
+            _ => Err(self.error(&format!("expected a number, got {}", self.kind()))),
+        }
+    }
+
+    pub fn positive(&self) -> Result<f64> {
+        let x = self.num()?;
+        if !(x > 0.0) || x.is_infinite() {
+            return Err(self.error(&format!("must be positive, got {}", double_str(x))));
+        }
+        Ok(x)
+    }
+
+    pub fn non_negative(&self) -> Result<f64> {
+        let x = self.num()?;
+        if !(x >= 0.0) || x.is_infinite() {
+            return Err(self.error(&format!("must be >= 0, got {}", double_str(x))));
+        }
+        Ok(x)
+    }
+
+    pub fn integer(&self) -> Result<i64> {
+        match self.v {
+            Value::Long(x) => Ok(*x),
+            _ => Err(self.error(&format!("expected an integer, got {}", self.kind()))),
+        }
+    }
+
+    pub fn str(&self) -> Result<&'a str> {
+        match self.v {
+            Value::Str(s) => Ok(s),
+            _ => Err(self.error(&format!("expected a string, got {}", self.kind()))),
+        }
+    }
+
+    pub fn kw(&self) -> Result<&'a str> {
+        match self.v {
+            Value::Keyword(n) => Ok(n),
+            _ => Err(self.error(&format!("expected a keyword, got {}", self.kind()))),
+        }
+    }
+
+    pub fn boolean(&self) -> Result<bool> {
+        match self.v {
+            Value::Bool(b) => Ok(*b),
+            _ => Err(self.error(&format!("expected true or false, got {}", self.kind()))),
+        }
+    }
+
+    /// A vector of N numbers.
+    pub fn nums<const N: usize>(&self) -> Result<[f64; N]> {
+        let items = self.list()?;
+        if items.len() != N {
+            return Err(self.error(&format!("expected {} numbers, got {}", N, items.len())));
+        }
+        let mut nums = [0.0; N];
+        for (x, item) in nums.iter_mut().zip(&items) {
+            *x = item.num()?;
+        }
+        Ok(nums)
+    }
+
+    pub fn vec3(&self) -> Result<V3> {
+        Ok(V3::from(self.nums::<3>()?))
+    }
+
+    pub fn colour(&self) -> Result<V3> {
+        let c = self.vec3()?;
+        for e in self.list()? {
+            e.non_negative()?;
+        }
+        Ok(c)
+    }
+}
+
+/// Definitions by name, in the order the names first came.
+#[derive(Drop)]
+pub struct Named<T> {
+    entries: Vec<(String, T)>,
+    /// where in `entries` each name is
+    places: HashMap<String, usize>,
+}
+
+impl<T> Default for Named<T> {
+    fn default() -> Named<T> {
+        Named { entries: Vec::new(), places: HashMap::new() }
+    }
+}
+
+impl<T> Named<T> {
+    /// Defines `name`, again in its old place if it was there.
+    pub fn put(&mut self, name: String, definition: T) {
+        if let Some(&place) = self.places.get(&name) {
+            self.entries[place].1 = definition;
+        } else {
+            self.places.insert(name.clone(), self.entries.len());
+            self.entries.push((name, definition));
+        }
+    }
+
+    pub fn merge(mut self, later: Named<T>) -> Named<T> {
+        for (name, definition) in later.entries {
+            self.put(name, definition);
+        }
+        self
+    }
+
+    /// Every definition turned into what it defines, in order.
+    pub fn read<U>(&self, read: impl Fn(&T) -> Result<U>) -> Result<Named<U>> {
+        let read = self.entries.iter().map(|(name, definition)| Ok((name.clone(), read(definition)?)));
+        Ok(Named { entries: read.collect::<Result<Vec<_>>>()?, places: self.places.clone() })
+    }
+
+    /// The definition the keyword `v` names; `what` is what is being looked for.
+    pub fn lookup(&self, what: &str, v: &Val) -> Result<&T> {
+        let name = v.kw()?;
+        self.places.get(name).map(|&place| &self.entries[place].1).ok_or_else(|| {
+            let names: Vec<&str> = self.entries.iter().map(|entry| entry.0.as_str()).collect();
+            v.error(&format!("unknown {} :{}{}", what, name, did_you_mean(name, &names)))
+        })
+    }
+}

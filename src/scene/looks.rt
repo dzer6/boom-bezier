@@ -1,0 +1,216 @@
+#![dialect(Rust)]
+//! The :textures, :bumps and :materials definitions of a scene file.
+
+use crate::io::error::{Failure, Result};
+use crate::io::numbers::double_str;
+use crate::io::paths::{is_file, resolve};
+use crate::math::libm::INT_MAX;
+use crate::math::vec3::V3;
+use crate::scene::val::{Named, Val};
+use crate::shading::bump::Bump;
+use crate::shading::image::{self, grid_image, TexImage};
+use crate::shading::material::{self, Material};
+use crate::shading::texture::{Mapping, Plane, Texture};
+use std::sync::Arc;
+
+fn load_image(at: &Val, dir: &str) -> Result<TexImage> {
+    let file = resolve(dir, at.str()?);
+    if !is_file(&file) {
+        return Err(at.error(&format!("image not found: {}", file)));
+    }
+    at.blamed(image::load_image(&file).map_err(|e| Failure(format!("{}: {}", file, e))))
+}
+
+/// :tiles, default 1.
+fn tiles_of(def: &Val) -> Result<f64> {
+    Ok(def.opt("tiles", |v| v.positive())?.unwrap_or(1.0))
+}
+
+/// :world, default true.
+fn mapping_of(def: &Val) -> Result<Mapping> {
+    let world = def.opt("world", |v| v.boolean())?.unwrap_or(true);
+    Ok(if world { Mapping::World } else { Mapping::Object })
+}
+
+/// The one key of `kinds` present in `def`.
+fn kind_of_def(def: &Val, kinds: &[&'static str]) -> Result<&'static str> {
+    let &[kind] = def.present(kinds)?.as_slice() else {
+        let listed: Vec<String> = kinds.iter().map(|k| format!(":{}", k)).collect();
+        return Err(def.error(&format!("expected exactly one of {}", listed.join(" "))));
+    };
+    Ok(kind)
+}
+
+fn plane(v: &Val) -> Result<Plane> {
+    let a = v.nums::<4>()?;
+    let n = V3::from_slice(&a);
+    if n == V3::ZERO {
+        return Err(v.error("axis must be nonzero"));
+    }
+    Ok(Plane { n, d: a[3] })
+}
+
+/// The unit vector along `v`, scaled by its largest component first so that no length overflows.
+fn unit3(v: &Val) -> Result<V3> {
+    let a = v.vec3()?;
+    let m = a.map(f64::abs).largest();
+    if m == 0.0 {
+        return Err(v.error("axis must be nonzero"));
+    }
+    Ok((a / m).direction())
+}
+
+/// How an :image texture is laid out: repeats per unit of uv (:tiles, the default), world units per repeat
+/// (:size), or planar projection rows s and t (:planar, or :planar-axes converted to rows).
+enum ImageMapping {
+    Tiles(f64),
+    Size(f64),
+    Planar { s: Plane, t: Plane },
+}
+
+/// At most one of :tiles :size :planar :planar-axes.
+fn image_mapping(def: &Val) -> Result<ImageMapping> {
+    if def.present(&["tiles", "size", "planar", "planar-axes"])?.len() > 1 {
+        return Err(def.error("expected at most one of :tiles :size :planar :planar-axes"));
+    }
+    Ok(if let Some(size) = def.get("size")? {
+        ImageMapping::Size(size.positive()?)
+    } else if let Some(planar) = def.get("planar")? {
+        planar.allow_only(&["s", "t"])?;
+        let s = plane(&planar.req("s")?)?;
+        ImageMapping::Planar { s, t: plane(&planar.req("t")?)? }
+    } else if let Some(axes) = def.get("planar-axes")? {
+        planar_axes(&axes)?
+    } else {
+        ImageMapping::Tiles(tiles_of(def)?)
+    })
+}
+
+/// :planar-axes {:u :v :size [su sv] :origin}: the rows (u / su, -origin.u / su) and (v / sv, -origin.v / sv).
+fn planar_axes(axes: &Val) -> Result<ImageMapping> {
+    axes.allow_only(&["u", "v", "size", "origin"])?;
+    let u = unit3(&axes.req("u")?)?;
+    let v = unit3(&axes.req("v")?)?;
+    let size_val = axes.req("size")?;
+    let sizes = size_val.nums::<2>()?;
+    if !(sizes[0] > 0.0) || !(sizes[1] > 0.0) {
+        return Err(size_val.error(&format!("sizes must be positive, got {} {}", double_str(sizes[0]), double_str(sizes[1]))));
+    }
+    let origin = axes.opt("origin", |v| v.vec3())?.unwrap_or(V3::ZERO);
+    let row = |n: V3, size: f64| Plane { n: n / size, d: -origin.dot(n) / size };
+    Ok(ImageMapping::Planar { s: row(u, sizes[0]), t: row(v, sizes[1]) })
+}
+
+const TEXTURE_KINDS: [&str; 6] = ["image", "image-world", "checker", "uv-checker", "marble", "grid"];
+
+pub fn texture_def(def: &Val, dir: &str) -> Result<Texture> {
+    let rest = ["tiles", "size", "color", "world", "planar", "planar-axes"];
+    def.allow_only(&[&TEXTURE_KINDS[..], &rest].concat())?;
+    let kind = kind_of_def(def, &TEXTURE_KINDS)?;
+    match kind {
+        "image" => {
+            def.allow_only(&["image", "tiles", "size", "planar", "planar-axes"])?;
+            let mapping = image_mapping(def)?;
+            let img = load_image(&def.req("image")?, dir)?;
+            Ok(match mapping {
+                ImageMapping::Tiles(tiles) => Texture::image(img, tiles),
+                ImageMapping::Size(size) => Texture::image_world(img, size),
+                ImageMapping::Planar { s, t } => Texture::Planar { image: img, s, t },
+            })
+        }
+        "image-world" => {
+            def.allow_only(&["image-world", "size"])?;
+            let img = load_image(&def.req("image-world")?, dir)?;
+            Ok(Texture::image_world(img, def.req("size")?.positive()?))
+        }
+        "checker" => {
+            def.allow_only(&["checker", "color", "world"])?;
+            let scale = def.req("checker")?.positive()?;
+            let c = def.req("color")?.colour()?;
+            Ok(Texture::checker(scale, c, mapping_of(def)?))
+        }
+        "uv-checker" => {
+            def.allow_only(&["uv-checker", "color"])?;
+            let cells = def.req("uv-checker")?.positive()?;
+            Ok(Texture::uv_checker(cells, def.req("color")?.colour()?))
+        }
+        "marble" => {
+            def.allow_only(&["marble", "world"])?;
+            let scale = def.req("marble")?.positive()?;
+            Ok(Texture::marble(scale, mapping_of(def)?))
+        }
+        "grid" => {
+            def.allow_only(&["grid", "tiles"])?;
+            let g = def.req("grid")?;
+            let n = g.integer()?;
+            if n <= 0 || n > INT_MAX {
+                return Err(g.error(&format!("must be between 1 and {}, got {}", INT_MAX, n)));
+            }
+            Ok(Texture::image(grid_image(n as i32), tiles_of(def)?))
+        }
+        _ => unreachable!("a kind without a reader: {}", kind),
+    }
+}
+
+const BUMP_KINDS: [&str; 3] = ["image", "image-world", "noise"];
+
+pub fn bump_def(def: &Val, dir: &str) -> Result<Bump> {
+    def.allow_only(&[&BUMP_KINDS[..], &["strength", "tiles", "size"]].concat())?;
+    let kind = kind_of_def(def, &BUMP_KINDS)?;
+    match kind {
+        "image" => {
+            def.allow_only(&["image", "strength", "tiles"])?;
+            let tiles = tiles_of(def)?;
+            let img = load_image(&def.req("image")?, dir)?;
+            Ok(Bump::image(img, def.req("strength")?.non_negative()?, tiles))
+        }
+        "image-world" => {
+            def.allow_only(&["image-world", "strength", "size"])?;
+            let img = load_image(&def.req("image-world")?, dir)?;
+            let strength = def.req("strength")?.non_negative()?;
+            Ok(Bump::image_world(img, strength, def.req("size")?.positive()?))
+        }
+        "noise" => {
+            def.allow_only(&["noise", "strength"])?;
+            let scale = def.req("noise")?.positive()?;
+            Ok(Bump::noise(scale, def.req("strength")?.non_negative()?))
+        }
+        _ => unreachable!("a kind without a reader: {}", kind),
+    }
+}
+
+const MATERIAL_KINDS: [&str; 4] = ["lambertian", "metal", "dielectric", "emissive"];
+
+pub fn material_def(def: &Val, textures: &Named<Arc<Texture>>, bumps: &Named<Arc<Bump>>) -> Result<Material> {
+    def.allow_only(&[&MATERIAL_KINDS[..], &["fuzz", "intensity", "texture", "bump", "dust"]].concat())?;
+    let kind = kind_of_def(def, &MATERIAL_KINDS)?;
+    let v = def.req(kind)?;
+    let m = match kind {
+        "lambertian" => {
+            def.allow_only(&["lambertian", "texture", "bump"])?;
+            material::lambertian(v.colour()?)
+        }
+        "metal" => {
+            def.allow_only(&["metal", "fuzz", "texture", "bump"])?;
+            let c = v.colour()?;
+            material::metal(c, def.opt("fuzz", |v| v.non_negative())?.unwrap_or(0.0))
+        }
+        "dielectric" => {
+            def.allow_only(&["dielectric", "fuzz", "texture", "bump", "dust"])?;
+            material::dielectric(v.positive()?, def.opt("fuzz", |v| v.non_negative())?.unwrap_or(0.0))
+        }
+        "emissive" => {
+            def.allow_only(&["emissive", "intensity", "texture", "bump"])?;
+            let c = v.colour()?;
+            let intensity = def.opt("intensity", |v| v.non_negative())?;
+            material::emissive(intensity.map_or(c, |k| c * k))
+        }
+        _ => unreachable!("a kind without a reader: {}", kind),
+    };
+    Ok(Material {
+        texture: def.opt("texture", |v| textures.lookup("texture", v).cloned())?,
+        bump: def.opt("bump", |v| bumps.lookup("bump", v).cloned())?,
+        dust: def.opt("dust", |v| textures.lookup("texture", v).cloned())?,
+        ..m
+    })
+}

@@ -1,0 +1,266 @@
+//! Lamps: the glowing objects, as targets. A ray that leaves a matte surface in a random direction rarely meets a small lamp,
+//! so that the few that do show as grain. Some are aimed at the lamps instead. The light stays right, since every ray is weighed
+//! by how likely it was to go its way, aimed or not (multiple importance sampling: Veach and Guibas, SIGGRAPH 1995).
+
+use crate::math::aabb::Aabb;
+use crate::math::libm::{max, min};
+use crate::math::sphere::Sphere;
+use crate::math::vec3::V3;
+use crate::shading::material::around;
+use std::f64::consts::PI;
+
+/// At most this part of the rays is aimed: the light that comes by way of other things needs the rest.
+const AIMED: f64 = 0.5;
+/// Of more lamps only the strongest are targets; the others are still hit by chance.
+const TARGETS: usize = 16;
+
+/// A box with its middle at `centre`, reaching `half` along each of its three axes to both sides.
+#[derive(Clone, Copy)]
+pub struct TurnedBox {
+    centre: V3,
+    axes: [V3; 3],
+    half: V3,
+}
+
+impl TurnedBox {
+    /// The box along these axes around the points.
+    pub fn around(axes: [V3; 3], points: impl Iterator<Item = V3>) -> TurnedBox {
+        let along = Aabb::of(points.map(|p| V3::from(axes.map(|axis| p.dot(axis)))));
+        let [x, y, z] = axes;
+        let middle = along.centre();
+        TurnedBox { centre: x * middle.x + y * middle.y + z * middle.z, axes, half: 0.5 * along.extent() }
+    }
+
+    fn along_axes(&self, v: V3) -> V3 {
+        V3::from(self.axes.map(|axis| v.dot(axis)))
+    }
+
+    /// The areas of a quarter of the faces across each axis.
+    fn faces(&self) -> V3 {
+        let V3 { x, y, z } = self.half;
+        V3 { x: y * z, y: x * z, z: x * y }
+    }
+
+    /// A point of its surface for each point of the unit square, spread evenly.
+    fn point(&self, x: f64, y: f64) -> V3 {
+        let faces = self.faces().to_array();
+        let (mut rest, mut axis) = (x * (faces[0] + faces[1] + faces[2]), 0);
+        while axis < 2 && rest >= faces[axis] {
+            rest -= faces[axis];
+            axis += 1;
+        }
+        let across = 2.0 * rest / faces[axis];
+        let (side, x) = if across < 1.0 { (-1.0, across) } else { (1.0, across - 1.0) };
+        let (next, last) = ((axis + 1) % 3, (axis + 2) % 3);
+        let half = self.half.to_array();
+        self.centre + self.axes[axis] * (side * half[axis]) + self.axes[next] * ((2.0 * x - 1.0) * half[next])
+            + self.axes[last] * ((2.0 * y - 1.0) * half[last])
+    }
+
+    /// How dense `point` makes the direction d as seen from p, per solid angle: it leads to a point where it enters the box
+    /// and one where it leaves it.
+    fn density(&self, p: V3, d: V3) -> f64 {
+        let (from, d) = (self.along_axes(p - self.centre).to_array(), self.along_axes(d).to_array());
+        let half = self.half.to_array();
+        // t and the cosine to the face, at the last face it enters by and the first it leaves by
+        let (mut enters, mut leaves) = ((f64::NEG_INFINITY, 1.0), (f64::INFINITY, 1.0));
+        for axis in 0..3 {
+            let (reach, slope) = (half[axis] / d[axis].abs(), d[axis].abs());
+            let middle = -from[axis] / d[axis];
+            if middle - reach > enters.0 {
+                enters = (middle - reach, slope);
+            }
+            if middle + reach < leaves.0 {
+                leaves = (middle + reach, slope);
+            }
+        }
+        if !(0.0 < enters.0 && enters.0 <= leaves.0) {
+            return 0.0;
+        }
+        let V3 { x, y, z } = self.faces();
+        [enters, leaves].map(|(t, slope)| t * t / slope).iter().sum::<f64>() / (8.0 * (x + y + z))
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Target {
+    Ball(Sphere),
+    Box(TurnedBox),
+}
+
+/// A target and how bright it is.
+pub struct Lamp {
+    pub target: Target,
+    pub light: f64,
+}
+
+/// A target as seen from a point: the direction of its middle, about how much of the view it fills (solid angle), and the
+/// sine and cosine of the angle from its middle to its edge.
+struct View {
+    axis: V3,
+    size: f64,
+    sine: f64,
+    cosine: f64,
+}
+
+impl Target {
+    /// None from inside it.
+    fn seen_from(&self, p: V3) -> Option<View> {
+        let (centre, radius) = match self {
+            Target::Ball(ball) => (ball.center, ball.radius),
+            Target::Box(cuboid) => (cuboid.centre, cuboid.half.length()),
+        };
+        let distance = (centre - p).length();
+        let axis = (centre - p) / distance;
+        let sine = min(1.0, radius / distance);
+        let cosine = (1.0 - sine * sine).sqrt();
+        let size = match self {
+            Target::Ball(_) if sine < 1.0 => 2.0 * PI * sine * sine / (1.0 + cosine),
+            Target::Box(cuboid) if cuboid.along_axes(p - centre).zip(cuboid.half, |x, half| x.abs() - half).largest() > 0.0 => {
+                let shadow = 4.0 * cuboid.along_axes(axis).map(f64::abs).dot(cuboid.faces());
+                min(2.0 * PI, shadow / (distance * distance))
+            }
+            _ => return None,
+        };
+        Some(View { axis, size, sine, cosine })
+    }
+
+    /// A direction from p to a random point of it.
+    fn direction(&self, view: &View, p: V3, [x, y]: [f64; 2]) -> V3 {
+        match self {
+            Target::Ball(_) => around(view.axis, 1.0 - y * (1.0 - view.cosine), x),
+            Target::Box(cuboid) => (cuboid.point(x, y) - p).unit(),
+        }
+    }
+
+    /// How dense `direction` makes the direction d, per solid angle.
+    fn density(&self, view: &View, p: V3, d: V3) -> f64 {
+        match self {
+            // (rounding must not leave an aimed direction without a density: its weight would be far too large)
+            Target::Ball(_) => if view.axis.dot(d) >= view.cosine - 1e-15 { 1.0 / view.size } else { 0.0 },
+            Target::Box(cuboid) => cuboid.density(p, d),
+        }
+    }
+}
+
+/// The lamps of a scene, and the mean light of its sky.
+pub struct Lamps {
+    lamps: Vec<Lamp>,
+    sky: f64,
+}
+
+impl Lamps {
+    pub fn new(mut lamps: Vec<Lamp>, sky: f64) -> Lamps {
+        let power = |lamp: &Lamp| lamp.light * match lamp.target {
+            Target::Ball(ball) => PI * ball.radius * ball.radius,
+            Target::Box(cuboid) => cuboid.faces().dot(V3::ONE),
+        };
+        lamps.retain(|lamp| power(lamp) > 0.0);
+        lamps.sort_by(|a, b| power(b).total_cmp(&power(a)));
+        lamps.truncate(TARGETS);
+        Lamps { lamps, sky }
+    }
+
+    /// The lamps as seen from a point p with the normal n; None when they send no light there.
+    pub fn seen_from(&self, p: V3, n: V3) -> Option<Aim> {
+        let mut aim = Aim { lamps: &self.lamps, p, n, total: 0.0, share: 0.0 };
+        aim.total = aim.views().map(|(_, _, sent)| sent).sum();
+        aim.share = min(AIMED, aim.total / (aim.total + PI * self.sky));
+        (aim.total > 0.0).then_some(aim)
+    }
+}
+
+/// The lamps as targets from one point.
+pub struct Aim<'a> {
+    lamps: &'a [Lamp],
+    p: V3,
+    n: V3,
+    /// about the light that all of them send there
+    total: f64,
+    /// the part of the rays to aim: the lamps' part of all the light
+    pub share: f64,
+}
+
+impl<'a> Aim<'a> {
+    /// The targets above the surface, and about how much light each sends there.
+    fn views(&self) -> impl Iterator<Item = (&'a Target, View, f64)> {
+        let (p, n) = (self.p, self.n);
+        self.lamps.iter().filter_map(move |Lamp { target, light }| {
+            let view = target.seen_from(p)?;
+            let sent = light * view.size * min(1.0, max(0.0, view.axis.dot(n) + view.sine));
+            (sent > 0.0).then_some((target, view, sent))
+        })
+    }
+
+    /// A direction to a lamp, the more often the more light it sends; None only when there is none.
+    pub fn direction(&self, [x, y]: [f64; 2]) -> Option<V3> {
+        let mut rest = x * self.total;
+        let mut last = None;
+        for (target, view, sent) in self.views() {
+            // short of 1, where a flat box may have a face without area
+            let place = min(1.0 - 1e-12, rest / sent);
+            last = Some((target, view, place));
+            if rest < sent {
+                break;
+            }
+            rest -= sent;
+        }
+        last.map(|(target, view, place)| target.direction(&view, self.p, [place, y]))
+    }
+
+    /// How dense `direction` makes the direction d, per solid angle.
+    pub fn density(&self, d: V3) -> f64 {
+        self.views().map(|(target, view, sent)| sent * target.density(&view, self.p, d)).sum::<f64>() / self.total
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::math::vec3::{v3, Axis};
+
+    /// The mean of 1 / density over the directions to a target is the solid angle it fills, and no direction leads past it.
+    fn solid_angle(target: Target, n: V3) -> f64 {
+        let lamps = Lamps::new(vec![Lamp { target, light: 1.0 }], 1.0);
+        let aim = lamps.seen_from(V3::ZERO, n).unwrap();
+        let n = 200;
+        let one = |k: usize| {
+            let d = aim.direction([((k % n) as f64 + 0.5) / n as f64, ((k / n) as f64 + 0.5) / n as f64]).unwrap();
+            assert!((d.length() - 1.0).abs() < 1e-12 && aim.density(d) > 0.0);
+            1.0 / aim.density(d)
+        };
+        (0..n * n).map(one).sum::<f64>() / (n * n) as f64
+    }
+
+    #[test]
+    fn aimed_rays_fill_the_target_evenly() {
+        // a ball of radius 3 at distance 5 hides a cone of cosine 4/5
+        let ball = Sphere { center: v3(3.0, 4.0, 0.0), radius: 3.0 };
+        assert!((solid_angle(Target::Ball(ball), Axis::Y.direction()) - 0.4 * PI).abs() < 1e-9);
+        // a cube around the point 3 (0, 1, 0), its near face at half its width: that face is a sixth of the whole view
+        let axes = [v3(0.6, 0.0, 0.8), v3(0.0, 1.0, 0.0), v3(-0.8, 0.0, 0.6)];
+        let corners = (0..8).map(|k| {
+            let side = |bit: usize| if k >> bit & 1 == 1 { 1.0 } else { -1.0 };
+            axes[0] * side(0) + axes[1] * (2.0 + side(1)) + axes[2] * side(2)
+        });
+        let cube = TurnedBox::around(axes, corners);
+        assert!((solid_angle(Target::Box(cube), Axis::Y.direction()) - 4.0 * PI / 6.0).abs() < 3e-3);
+    }
+
+    #[test]
+    fn flat_targets_are_seen_from_both_sides() {
+        let axes = Axis::ALL.map(Axis::direction);
+        for flat in 0..3 {
+            for side in [-1.0, 1.0] {
+                // one face of the cube around the origin: again a sixth of the view
+                let corner = |reach: f64| side * axes[flat] + reach * (axes[(flat + 1) % 3] + axes[(flat + 2) % 3]);
+                let square = Target::Box(TurnedBox::around(axes, [-1.0, 1.0].map(corner).into_iter()));
+                assert!((solid_angle(square, side * axes[flat]) - 4.0 * PI / 6.0).abs() < 1e-3);
+                // the last ray must not pick a face without area
+                let lamps = Lamps::new(vec![Lamp { target: square, light: 1.0 }], 0.0);
+                let last = lamps.seen_from(V3::ZERO, side * axes[flat]).unwrap().direction([1.0, 0.5]).unwrap();
+                assert!((last.length() - 1.0).abs() < 1e-12);
+            }
+        }
+    }
+}

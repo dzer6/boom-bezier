@@ -1,0 +1,297 @@
+//! The crossings of a ray with a Bézier patch, refined and verified: Newton's method from an
+//! estimate of roots::cell_roots (docs/engine-choices.md). The order of the operations is part of the result (no fused
+//! multiply-add): another order rounds differently.
+
+use crate::bezier::counters::Counters;
+use crate::bezier::patch::{Powers, SurfacePoint};
+use crate::math::libm::max;
+use crate::math::ray::{Crossing, Ray};
+use crate::math::vec3::{v3, V3};
+
+/// A crossing: t, (u, v) and the unit normal cross(Su, Sv).
+#[derive(Clone, Copy)]
+pub struct Root {
+    pub t: f64,
+    pub u: f64,
+    pub v: f64,
+    pub n: V3,
+}
+
+impl Crossing for Root {
+    fn t(&self) -> f64 {
+        self.t
+    }
+}
+
+/// det [a b c] by cofactors, in this order. Not a.dot(b.cross(c)): that rounds differently (docs/STYLE.md, section 3).
+fn det3(a: V3, b: V3, c: V3) -> f64 {
+    a.x * (b.y * c.z - b.z * c.y) + b.x * (a.z * c.y - a.y * c.z) + c.x * (a.y * b.z - a.z * b.y)
+}
+
+/// The x with [a b c] x = d, by Cramer's rule; not finite when [a b c] is singular.
+fn solve([a, b, c]: [V3; 3], d: V3) -> V3 {
+    v3(det3(d, b, c), det3(a, d, c), det3(a, b, d)) / det3(a, b, c)
+}
+
+/// A guess at a crossing of a ray with a patch: the surface point at (u, v), and its `gap` to the ray's point at t.
+/// Newton's method looks for gap = 0.
+#[derive(Clone, Copy)]
+struct Guess {
+    u: f64,
+    v: f64,
+    t: f64,
+    surface: SurfacePoint,
+    gap: V3,
+}
+
+impl Guess {
+    fn new(patch: &Powers, ray: &Ray, (u, v, t): (f64, f64, f64)) -> Guess {
+        let surface = patch.at(u, v);
+        Guess { u, v, t, surface, gap: surface.s - ray.at(t) }
+    }
+
+    /// The guess at (u, v) with the ray's point nearest to the surface point.
+    fn nearest(patch: &Powers, ray: &Ray, (u, v): (f64, f64)) -> Guess {
+        let surface = patch.at(u, v);
+        let t = ray.nearest_t(surface.s);
+        Guess { u, v, t, surface, gap: surface.s - ray.at(t) }
+    }
+
+    /// One Newton step: (u, v, t) less the solution of J x = gap, with the Jacobian J = [Su Sv -d]. None when J is singular.
+    fn step(&self, ray: &Ray) -> Option<(f64, f64, f64)> {
+        let SurfacePoint { su, sv, .. } = self.surface;
+        let [du, dv, dt] = solve([su, sv, -ray.dir], self.gap).to_array();
+        let (u, v, t) = (self.u - du, self.v - dv, self.t - dt);
+        (u.is_finite() && v.is_finite() && t.is_finite()).then_some((u, v, t))
+    }
+
+    /// When a step leads from here to (u, v) off the patch: a step along the border it crosses instead, from the point
+    /// beside this one (none in a corner). It solves for that parameter and t, and leaves the gap across both alone.
+    fn step_along_border(&self, patch: &Powers, ray: &Ray, (u, v): (f64, f64)) -> Guess {
+        let [held_u, held_v] = [u, v].map(|x| x < 0.0 || x > 1.0);
+        let beside = |held: bool, to: f64, from: f64| if held { to.clamp(0.0, 1.0) } else { from };
+        let at = Guess::nearest(patch, ray, (beside(held_u, u, self.u), beside(held_v, v, self.v)));
+        let along = |slope: V3| solve([slope.cross(ray.dir), slope, -ray.dir], at.gap).y;
+        let to = |x: f64, slope: V3| (x - along(slope)).clamp(0.0, 1.0);
+        match (held_u, held_v) {
+            (true, false) => Guess::nearest(patch, ray, (at.u, to(at.v, at.surface.sv))),
+            (false, true) => Guess::nearest(patch, ray, (to(at.u, at.surface.su), at.v)),
+            _ => at,
+        }
+    }
+
+    fn root(&self) -> Root {
+        Root { t: self.t, u: self.u, v: self.v, n: self.surface.normal() }
+    }
+}
+
+/// Newton's convergence bound: every component of the gap below NEWTON_EPS (object space), and ROUNDING times the
+/// coordinates more, since that is how well the gap is known. A line that passes a patch's border farther away than
+/// that misses it; see docs/engine-choices.md.
+pub const NEWTON_EPS: f64 = 1e-9;
+const ROUNDING: f64 = 1e-14;
+/// `refine` stops at a gap this small: a step doubles the correct digits, so the next would only move the rounding.
+const REFINED: f64 = 1e-12;
+/// But a ray that leaves a surface almost along it stays that near to it for a while. A crossing nearer than this many
+/// t_min may be such a false one, and is refined as far as it goes.
+const NEAR_START: f64 = 1e3;
+/// Newton steps of `refine` at most: where only parts of a step help it takes over 20.
+const REFINE_STEPS: u32 = 32;
+/// The parts of a step it tries, until one shrinks the gap.
+const STEPS: [f64; 3] = [1.0, 0.25, 0.0625];
+/// And the gap is at most this part of the patch's diagonal: a line may miss a tiny patch by less than NEWTON_EPS.
+pub const VERIFY_REL: f64 = 1e-5;
+
+/// The crossing near an estimate (u, v) (roots::cell_roots) with t_min < t <= t_max, the ray's point and the
+/// patch's within `tolerance`.
+pub fn root_near(patch: &Powers, tolerance: f64, ray: &Ray, estimate: (f64, f64), t_min: f64, t_max: f64,
+                 count: &mut Counters) -> Option<Root> {
+    let mut guess = refine(patch, ray, estimate, REFINED, count);
+    if t_min < guess.t && guess.t < NEAR_START * t_min {
+        guess = refine(patch, ray, (guess.u, guess.v), 0.0, count);
+    }
+    let size = |p: V3| p.map(f64::abs).largest();
+    let converged = size(guess.gap) < NEWTON_EPS + ROUNDING * max(size(ray.origin), size(guess.surface.s));
+    if !converged || !(guess.gap.length() <= tolerance) || !(guess.t > t_min) || !(guess.t <= t_max) {
+        return None;
+    }
+    count.converged += 1;
+    Some(guess.root())
+}
+
+/// Newton steps, with (u, v) clamped to the patch, for as long as the gap shrinks and is not yet `refined`. Clamping
+/// instead of rejecting keeps a crossing on a patch edge, which a free Newton step may leave by one rounding on both
+/// patches of a seam. A ray that almost touches the surface there leaves it by much more: then a step along the edge helps.
+fn refine(patch: &Powers, ray: &Ray, estimate: (f64, f64), refined: f64, count: &mut Counters) -> Guess {
+    let on_patch = |u: f64, v: f64| (u.clamp(0.0, 1.0), v.clamp(0.0, 1.0));
+    let mut best = Guess::nearest(patch, ray, on_patch(estimate.0, estimate.1));
+    for _ in 0..REFINE_STEPS {
+        if best.gap.map(f64::abs).largest() < refined {
+            break;
+        }
+        let Some((u, v, t)) = best.step(ray) else { break };
+        // where the ray almost touches the surface a whole step can lead too far, and a part of it nearer
+        let part_way = |part: f64| {
+            let along = |from: f64, to: f64| from + part * (to - from);
+            let (u, v) = on_patch(along(best.u, u), along(best.v, v));
+            Guess::new(patch, ray, (u, v, along(best.t, t)))
+        };
+        let nearer = |next: &Guess| next.gap.dot(next.gap) < best.gap.dot(best.gap);
+        let along_border = || (on_patch(u, v) != (u, v)).then(|| best.step_along_border(patch, ray, (u, v))).filter(nearer);
+        let Some(next) = STEPS.into_iter().map(part_way).find(nearer).or_else(along_border) else { break };
+        best = next;
+        count.newton_steps += 1;
+    }
+    best
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bezier::patch::{Cell, Patch};
+    use crate::bezier::roots::{cell_roots, project};
+
+    /// The crossing at t = 5 of a slanted line with (u, v) = (x, y) of a square at `corner`, level along its edge x = 1.
+    fn crossing(corner: V3, x: f64, y: f64) -> Option<Root> {
+        let patch = Patch::from_fn(|i, j| corner + v3(i as f64 / 3.0, j as f64 / 3.0, 0.1 * ((3 - i) * j) as f64));
+        let height = 0.9 * (1.0 - x) * y;
+        let ray = Ray::new(corner + v3(x, y - 1.5, height + 5.0), v3(0.0, 0.3, -1.0));
+        let (count, all) = (&mut Counters::default(), (0.0, f64::MAX));
+        root_near(&Powers::of(&patch), VERIFY_REL * patch.diagonal(), &ray, (0.4, 0.6), all.0, all.1, count)
+    }
+
+    #[test]
+    fn crossings_are_found_far_from_the_origin_too() {
+        for size in [0.0, 1.0, 1e4, 1e7, 1e9] {
+            for k in 0..100 {
+                let (x, y) = ((k % 10) as f64 / 10.0 + 0.05, (k / 10) as f64 / 10.0 + 0.05);
+                let root = crossing(V3::splat(size), x, y).unwrap_or_else(|| panic!("lost {} {} at {}", x, y, size));
+                let error = max((root.t - 5.0).abs(), max((root.u - x).abs(), (root.v - y).abs()));
+                assert!(error < 1e-9 + 1e-14 * size && root.n.z > 0.0, "{} {} at {}: off by {}", x, y, size, error);
+            }
+        }
+    }
+
+    /// A ray leaves a shallow bowl's bottom, off by less than REFINED, almost along it: it crosses the bowl behind its start.
+    #[test]
+    fn a_ray_does_not_hit_the_surface_it_leaves() {
+        let square = [0.0, 0.0, 1.0 / 3.0, 1.0];
+        let bowl = Patch::from_fn(|i, j| v3(i as f64 / 3.0 - 0.5, j as f64 / 3.0 - 0.5, -square[i]));
+        let ray = Ray::new(v3(0.0, 0.0, -0.25 + 3e-13), v3(1.0, 0.0, -1.0 + 3e-6));
+        let near = |t: f64| root_near(&Powers::of(&bowl), VERIFY_REL * bowl.diagonal(), &ray, (0.5 + t, 0.5), 1e-8, 1.0, &mut Counters::default());
+        for t in [2e-8, 1e-7, 2e-7] {
+            assert!(near(t).is_none(), "hit at {}", near(t).map_or(0.0, |root| root.t));
+        }
+    }
+
+    #[test]
+    fn a_line_beside_the_patch_misses_it() {
+        assert!(crossing(V3::ZERO, 1.0, 0.5).is_some());
+        assert!(crossing(V3::ZERO, 1.0 + 1e-7, 0.5).is_none());
+    }
+
+    /// NEWTON_EPS is no measure for a patch a millionth across.
+    #[test]
+    fn a_line_just_beside_a_tiny_patch_misses_it() {
+        let tiny = Patch::from_fn(|i, j| 1e-6 * v3(i as f64 / 3.0, j as f64 / 3.0, 0.0));
+        let at = |x: f64| {
+            let ray = Ray::new(v3(x, 5e-7, 1.0), v3(0.0, 0.0, -1.0));
+            root_near(&Powers::of(&tiny), VERIFY_REL * tiny.diagonal(), &ray, (0.5, 0.5), 0.0, f64::MAX, &mut Counters::default())
+        };
+        assert!(at(1e-6 - 1e-12).is_some());
+        assert!(at(1e-6 + 5e-10).is_none());
+    }
+
+    /// Rays that almost touch a wavy surface in a corner or another point of its border.
+    #[test]
+    fn rays_almost_along_a_surface_hit_its_border() {
+        let wavy = Patch::from_fn(|i, j| v3(i as f64 / 3.0, j as f64 / 3.0, 0.2 * ((3 * i + 5 * j + i * j) % 7) as f64));
+        let powers = Powers::of(&wavy);
+        let (mut rays, mut lost) = (0, 0);
+        for k in 0..4000 {
+            let (x, sine) = ([0.0, 1.0, (k % 31) as f64 / 30.0][k % 3], [1e-5, 1e-6, 1e-7][k / 4 % 3]);
+            let (a, b) = ((k % 37) as f64 - 18.0, (k % 41) as f64 - 20.5);
+            let (u, v) = [(0.0, x), (1.0, x), (x, 0.0), (x, 1.0)][k % 4];
+            let at = powers.at(u, v);
+            let level = (a * at.su.unit() + b * at.sv.unit()).unit();
+            let dir = level + sine * at.normal();
+            let ray = Ray::new(at.s - dir, dir);
+            let mut estimates = Vec::new();
+            cell_roots(&project(&wavy, &ray), Cell::WHOLE, &mut estimates);
+            let root = |at| root_near(&powers, VERIFY_REL * wavy.diagonal(), &ray, at, 0.0, f64::MAX, &mut Counters::default());
+            rays += 1;
+            lost += !estimates.into_iter().filter_map(root).any(|root| root.t < 1.0 + 1e-6) as usize;
+        }
+        assert!(lost == 0, "{} lost of {}", lost, rays);
+    }
+
+    /// The lines through two points of a surface, most of them near each other, that cross it at both.
+    fn chords(patch: &Patch) -> Vec<Ray> {
+        let powers = Powers::of(patch);
+        let at = |(u, v): (f64, f64)| Guess::new(&powers, &Ray::new(V3::ZERO, V3::ZERO), (u, v, 0.0)).surface;
+        let part = |k: usize, of: usize| (k % of) as f64 / (of - 1) as f64;
+        let chord = |k: usize| {
+            let (u, v, size) = (part(k * 37, 101), part(k * 53, 7), [1.0, 0.1, 0.01, 0.001][k % 4]);
+            let to = (part(k * 71, 97) * size, (v + (part(k * 29, 89) - 0.5) * size).clamp(0.0, 1.0));
+            let (a, b) = (at((u * size, v)), at(to));
+            let ray = Ray::new(a.s - (b.s - a.s), b.s - a.s);
+            let crosses = |at: &SurfacePoint| at.normal().dot(ray.dir.unit()).abs() > 1e-5;
+            (ray.dir.length() > 1e-3 && crosses(&a) && crosses(&b)).then_some(ray)
+        };
+        (60_000..80_000).filter_map(chord).collect()
+    }
+
+    /// Those that find no crossing at one of the two points, t = 1 and t = 2.
+    fn lost(patch: &Patch, chords: &[Ray]) -> usize {
+        let (powers, tolerance) = (Powers::of(patch), VERIFY_REL * patch.diagonal());
+        let finds_both = |ray: &Ray| {
+            let mut estimates = Vec::new();
+            cell_roots(&project(patch, ray), Cell::WHOLE, &mut estimates);
+            let root = |at| root_near(&powers, tolerance, ray, at, 0.0, f64::MAX, &mut Counters::default());
+            let roots: Vec<Root> = estimates.into_iter().filter_map(root).collect();
+            let near = |t: f64, root: &Root| (root.t - t).abs() < 1e-6 + 1e-11 / root.n.unit().dot(ray.dir).abs();
+            [1.0, 2.0].into_iter().all(|t| roots.iter().any(|root| near(t, root)))
+        };
+        chords.iter().filter(|ray| !finds_both(ray)).count()
+    }
+
+    /// Beside the side u = 0 of a fan, drawn together into a point, a line needs many cuts.
+    #[test]
+    fn lines_cross_a_fan_at_both_their_points() {
+        let fan = Patch::from_fn(|i, j| {
+            let (along, turn) = (i as f64 / 3.0, j as f64 / 2.0);
+            along * v3(1.0 - 0.15 * turn * turn, turn, 0.1 * ((i * j) % 3) as f64)
+        });
+        let chords = chords(&fan);
+        assert!(chords.len() > 5000 && lost(&fan, &chords) == 0, "{} lost of {}", lost(&fan, &chords), chords.len());
+    }
+
+    /// The lines through the point of a needle and another point of it: its narrow end is on the line at every height v.
+    #[test]
+    fn lines_through_the_point_of_a_needle_hit_it() {
+        let mut lost = 0;
+        for k in 0..60 {
+            let bend = |i: usize| 0.1 * ((3 * i + k) % 7) as f64 / 7.0;
+            let needle = Patch::from_fn(|i, j| i as f64 / 3.0 * v3(1.0, 0.02 * j as f64 / 3.0, bend(i)));
+            let powers = Powers::of(&needle);
+            for m in 1..20 {
+                let to = powers.at(0.003 * m as f64, (m * 7 % 20) as f64 / 20.0).s;
+                let ray = Ray::new(-1.0 * to.unit(), to.unit());
+                let mut estimates = Vec::new();
+                cell_roots(&project(&needle, &ray), Cell::WHOLE, &mut estimates);
+                let root = |at| root_near(&powers, VERIFY_REL * needle.diagonal(), &ray, at, 0.0, f64::MAX, &mut Counters::default());
+                lost += !estimates.into_iter().filter_map(root).any(|root| root.t < 1.0 + 1e-6) as usize;
+            }
+        }
+        assert!(lost == 0, "{} lost", lost);
+    }
+
+    /// Where a surface turns back on itself a whole Newton step may lead too far.
+    #[test]
+    fn lines_cross_a_folded_sheet_at_both_their_points() {
+        let to_and_fro = [-1.0, 1.0, -1.0, 1.0];
+        let sheet = Patch::from_fn(|i, j| v3(to_and_fro[i], to_and_fro[j], 0.01 * ((i * j) % 3) as f64));
+        let chords = chords(&sheet);
+        assert!(chords.len() > 5000 && lost(&sheet, &chords) == 0, "{} lost of {}", lost(&sheet, &chords), chords.len());
+    }
+}

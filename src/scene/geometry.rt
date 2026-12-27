@@ -1,0 +1,317 @@
+#![dialect(Rust)]
+//! The geometry of a scene file: :models (BPT, RIB, OBJ files), :shape objects (shapes, lathe, freeform), :deform and
+//! the placement (scale, rotate, translate).
+
+use crate::bezier::patch::Patch;
+use crate::io::error::Result;
+use crate::io::paths::resolve;
+use crate::io::text::read_text;
+use crate::math::libm;
+use crate::math::placement::ObjectSpace;
+use crate::math::vec3::{Axis, V3};
+use crate::scene::val::{did_you_mean, Val};
+use crate::shapes::{bpt, obj, rib};
+use crate::shapes::freeform::{self, Curve, Deform};
+use crate::shapes::lathe::{self, Profile};
+use crate::shapes::pose::{teacup_pose, teapot_pose, Pose};
+use crate::shapes::solids;
+
+pub struct Model {
+    pub patches: Vec<Patch>,
+    /// :transform (:none is no turn)
+    pub pose: Pose,
+}
+
+pub fn model_def(def: &Val, base: &str) -> Result<Model> {
+    let &[format] = def.present(&["bpt", "rib", "obj"])?.as_slice() else {
+        return Err(def.error("expected exactly one of :bpt, :rib, :obj"));
+    };
+    def.allow_only(&["bpt", "rib", "obj", "transform"])?;
+    let file = def.req(format)?;
+    let pose = def.opt("transform", pose_named)?.unwrap_or_default();
+    let read = match format {
+        "bpt" => bpt::read_bpt,
+        "rib" => rib::read_rib,
+        _ => obj::read_obj,
+    };
+    Ok(Model { patches: file_patches(&file, base, read)?, pose })
+}
+
+/// The patches of the model file that `file` names.
+fn file_patches(file: &Val, base: &str, read: fn(&str) -> Result<Vec<Patch>>) -> Result<Vec<Patch>> {
+    let path = resolve(base, file.str()?);
+    let text = file.blamed(read_text(&path))?;
+    match read(&text) {
+        Ok(patches) if patches.is_empty() => Err(file.error(&format!("no bicubic Bézier patches in {}", path))),
+        Err(e) => Err(file.error(&format!("{}: {}", path, e))),
+        patches => patches,
+    }
+}
+
+fn pose_named(v: &Val) -> Result<Pose> {
+    let name = v.kw()?;
+    match name {
+        "none" => Ok(Vec::new()),
+        "teapot" => Ok(teapot_pose()),
+        "teacup" => Ok(teacup_pose()),
+        _ => {
+            let mut hint = did_you_mean(name, &["none", "teapot", "teacup"]);
+            if hint.is_empty() {
+                hint = " (expected :none, :teapot or :teacup)".to_string();
+            }
+            Err(v.error(&format!("unknown transform :{}{}", name, hint)))
+        }
+    }
+}
+
+fn points(v: &Val) -> Result<Vec<V3>> {
+    v.list()?.iter().map(|p| p.vec3()).collect()
+}
+
+fn curve(v: &Val) -> Result<Curve> {
+    let points = points(v)?;
+    let &[a, b, c, d] = points.as_slice() else {
+        return Err(v.error(&format!("expected 4 points, got {}", points.len())));
+    };
+    Ok([a, b, c, d])
+}
+
+fn profile(v: &Val) -> Result<Profile> {
+    v.list()?.iter().map(|p| p.nums::<2>()).collect()
+}
+
+/// The :shape kinds.
+#[derive(Clone, Copy, PartialEq)]
+enum ShapeKind {
+    Box, Cube, Tetrahedron, Octahedron, Dodecahedron, Icosahedron, Pyramid, Quad, Polygon, Cylinder, Cone, Torus,
+    Barrel, Column, Revolve, Extrude, RoundedBox, Loft, Sweep, Coons,
+}
+
+/// Every shape with its :shape name and parameter keys, in the order of the `valid:` list (and the
+/// first-occurrence order of the keys an unknown shape allows).
+const SHAPES: [(ShapeKind, &str, &[&str]); 20] = [
+    (ShapeKind::Box, "box", &["size"]),
+    (ShapeKind::Cube, "cube", &[]),
+    (ShapeKind::Tetrahedron, "tetrahedron", &[]),
+    (ShapeKind::Octahedron, "octahedron", &[]),
+    (ShapeKind::Dodecahedron, "dodecahedron", &[]),
+    (ShapeKind::Icosahedron, "icosahedron", &[]),
+    (ShapeKind::Pyramid, "pyramid", &["half", "height"]),
+    (ShapeKind::Quad, "quad", &["points"]),
+    (ShapeKind::Polygon, "polygon", &["points"]),
+    (ShapeKind::Cylinder, "cylinder", &["r", "h", "capped"]),
+    (ShapeKind::Cone, "cone", &["r", "h"]),
+    (ShapeKind::Torus, "torus", &["R", "r"]),
+    (ShapeKind::Barrel, "barrel", &["r", "h", "bulge"]),
+    (ShapeKind::Column, "column", &["base-r", "shaft-r", "cap-r", "h"]),
+    (ShapeKind::Revolve, "revolve", &["profile"]),
+    (ShapeKind::Extrude, "extrude", &["profile", "height"]),
+    (ShapeKind::RoundedBox, "rounded-box", &["size", "radius"]),
+    (ShapeKind::Loft, "loft", &["sections"]),
+    (ShapeKind::Sweep, "sweep", &["profile", "path", "scales"]),
+    (ShapeKind::Coons, "coons", &["c0", "c1", "d0", "d1"]),
+];
+
+impl ShapeKind {
+    fn named(name: &str) -> Option<ShapeKind> {
+        SHAPES.iter().find(|s| s.1 == name).map(|s| s.0)
+    }
+
+    fn keys(self) -> &'static [&'static str] {
+        SHAPES.iter().find(|s| s.0 == self).map_or(&[], |s| s.2)
+    }
+}
+
+pub fn shape_geometry(obj: &Val, base: &str) -> Result<Vec<Patch>> {
+    let file = obj.get("patches")?;
+    let kind = obj.get("shape")?;
+    if let Some(f) = file {
+        if kind.is_some() {
+            return Err(obj.error("give either :shape or :patches, not both"));
+        }
+        return file_patches(&f, base, bpt::read_bpt);
+    }
+    let Some(kind) = kind else { return Err(obj.error("missing :shape")) };
+    let name = kind.kw()?;
+    let Some(shape) = ShapeKind::named(name) else {
+        let names: Vec<&str> = SHAPES.iter().map(|s| s.1).collect();
+        let hint = did_you_mean(name, &names);
+        return Err(kind.error(&format!("unknown :shape :{} (valid: {}){}", name, names.join(", "), hint)));
+    };
+    let num = |key: &str| obj.req(key)?.num();
+    match shape {
+        ShapeKind::Box => solids::box_(obj.req("size")?.vec3()?),
+        ShapeKind::Cube => solids::cube(),
+        ShapeKind::Tetrahedron => solids::tetrahedron(),
+        ShapeKind::Octahedron => solids::octahedron(),
+        ShapeKind::Dodecahedron => solids::dodecahedron(),
+        ShapeKind::Icosahedron => solids::icosahedron(),
+        ShapeKind::Pyramid => solids::pyramid(num("half")?, num("height")?),
+        ShapeKind::Quad => {
+            let [a, b, c, d] = curve(&obj.req("points")?)?;
+            Ok(vec![Patch::bilinear(a, b, c, d)])
+        }
+        ShapeKind::Polygon => {
+            let pv = obj.req("points")?;
+            let p = points(&pv)?;
+            if p.len() < 3 {
+                return Err(pv.error(&format!("polygon needs at least 3 points, got {}", p.len())));
+            }
+            solids::polygon(&p)
+        }
+        ShapeKind::Cylinder => {
+            let capped = obj.opt("capped", |v| v.boolean())?.unwrap_or(false);
+            lathe::cylinder(num("r")?, num("h")?, capped)
+        }
+        ShapeKind::Cone => lathe::cone(num("r")?, num("h")?),
+        ShapeKind::Torus => lathe::torus(num("R")?, num("r")?),
+        ShapeKind::Barrel => lathe::barrel(num("r")?, num("h")?, num("bulge")?),
+        ShapeKind::Column => lathe::column(num("base-r")?, num("shaft-r")?, num("cap-r")?, num("h")?),
+        ShapeKind::Revolve => lathe::revolve(&profile(&obj.req("profile")?)?),
+        ShapeKind::Extrude => lathe::extrude(&profile(&obj.req("profile")?)?, num("height")?),
+        ShapeKind::RoundedBox => freeform::rounded_box(obj.req("size")?.vec3()?, num("radius")?),
+        ShapeKind::Loft => {
+            let sections = obj.req("sections")?.list()?.iter().map(points).collect::<Result<Vec<_>>>()?;
+            freeform::loft(&sections)
+        }
+        ShapeKind::Sweep => {
+            let scales = obj.get("scales")?;
+            let profile = profile(&obj.req("profile")?)?;
+            let path = points(&obj.req("path")?)?;
+            let numbers = |v: Val| v.list()?.iter().map(|e| e.num()).collect::<Result<Vec<f64>>>();
+            freeform::sweep(&profile, &path, scales.map(numbers).transpose()?.as_deref())
+        }
+        ShapeKind::Coons => {
+            let side = |key: &str| curve(&obj.req(key)?);
+            let (c0, c1, d0, d1) = (side("c0")?, side("c1")?, side("d0")?, side("d1")?);
+            Ok(vec![freeform::coons(&c0, &c1, &d0, &d1)?])
+        }
+    }
+}
+
+fn axis_of(v: &Val) -> Result<Axis> {
+    match v.kw()? {
+        "x" => Ok(Axis::X),
+        "y" => Ok(Axis::Y),
+        "z" => Ok(Axis::Z),
+        n => Err(v.error(&format!("axis must be :x, :y or :z, got :{}", n))),
+    }
+}
+
+fn deform_one(d: &Val, patches: &[Patch]) -> Result<Vec<Patch>> {
+    let entries = d.entries()?;
+    let [(kind, arg)] = entries.as_slice() else {
+        return Err(d.error("deform entry needs exactly one of :bend, :twist, :taper"));
+    };
+    if !["bend", "twist", "taper"].contains(&kind.as_str()) {
+        return Err(d.error(&format!("unknown deform :{} (expected :bend, :twist or :taper)", kind)));
+    }
+    arg.allow_only(&["axis", if kind == "taper" { "factor" } else { "angle" }])?;
+    let axis = axis_of(&arg.req("axis")?)?;
+    let num = |key: &str| arg.req(key)?.num();
+    freeform::deform(patches, axis, match kind.as_str() {
+        "bend" => Deform::Bend { angle: libm::to_radians(num("angle")?) },
+        "twist" => Deform::Twist { radians: libm::to_radians(num("angle")?) },
+        _ => Deform::Taper { factor: num("factor")? },
+    })
+}
+
+/// p turned by `angle` about the axis: its two following coordinates turn, its own stays.
+fn rotated(p: V3, axis: Axis, angle: f64) -> V3 {
+    let (s, c) = libm::sin_cos(angle);
+    let (along, a, b) = axis.coordinates(p);
+    axis.point(along, a * c - b * s, a * s + b * c)
+}
+
+/// p turned about X, then Y, then Z.
+fn turned(p: V3, turn: V3) -> V3 {
+    Axis::ALL.iter().fold(p, |p, &axis| rotated(p, axis, turn[axis.index()]))
+}
+
+/// An object's :rotate, in radians about X, Y and Z.
+pub fn turn(o: &Val) -> Result<V3> {
+    Ok(o.opt("rotate", |v| v.vec3())?.unwrap_or(V3::ZERO).map(libm::to_radians))
+}
+
+pub fn turned_patches(patches: Vec<Patch>, turn: V3) -> Vec<Patch> {
+    if turn == V3::ZERO {
+        return patches;
+    }
+    patches.iter().map(|patch| patch.map(|p| turned(p, turn))).collect()
+}
+
+/// Whether the object is its model turned, scaled alike on every axis, and moved. (A turned one may have a scale
+/// of 0 or below, which no body has.)
+pub fn is_copy(o: &Val) -> Result<bool> {
+    let turned = o.get("rotate")?.is_some();
+    let scaled_alike = match o.get("scale")? {
+        Some(scale) => scale.is_number() && (!turned || scale.num()? > 0.0),
+        None => true,
+    };
+    Ok(scaled_alike && o.get("deform")?.is_none())
+}
+
+/// An object's :scale (one number or three), :rotate and :at.
+struct Moves {
+    scale: V3,
+    /// radians about X, Y and Z
+    turn: V3,
+    at: V3,
+}
+
+impl Moves {
+    fn of(o: &Val) -> Result<Moves> {
+        Ok(Moves {
+            scale: o.opt("scale", |v| if v.is_number() { Ok(V3::splat(v.num()?)) } else { v.vec3() })?.unwrap_or(V3::ONE),
+            turn: turn(o)?,
+            at: o.opt("at", |v| v.vec3())?.unwrap_or(V3::ZERO),
+        })
+    }
+}
+
+/// The space of an object, for the patterns on it.
+pub fn object_space(o: &Val) -> Result<ObjectSpace> {
+    let Moves { scale, turn, at } = Moves::of(o)?;
+    Ok(ObjectSpace { center: at, scale, axes: Axis::ALL.map(|axis| turned(axis.direction(), turn)) })
+}
+
+/// :deform in list order, then scale, rotate (X, Y, Z, always all three) and translate.
+pub fn place(o: &Val, patches: Vec<Patch>) -> Result<Vec<Patch>> {
+    if o.present(&["deform", "scale", "rotate", "at"])?.is_empty() {
+        return Ok(patches);
+    }
+    let mut patches = patches;
+    if let Some(deforms) = o.get("deform")? {
+        for d in deforms.list()? {
+            patches = deform_one(&d, &patches)?;
+        }
+    }
+    let Moves { scale, turn, at } = Moves::of(o)?;
+    let mirrored = scale.x * scale.y * scale.z < 0.0;
+    Ok(patches.iter().map(|patch| {
+        let moved = patch.map(|p| turned(p * scale, turn) + at);
+        // a mirror turns the normals to the other side, u and v swapped turn them back
+        if mirrored { moved.transposed() } else { moved }
+    }).collect())
+}
+
+/// Every shape parameter key, first occurrences in SHAPES order.
+fn all_shape_keys() -> Vec<&'static str> {
+    let mut out: Vec<&'static str> = Vec::new();
+    for &k in SHAPES.iter().flat_map(|s| s.2) {
+        if !out.contains(&k) {
+            out.push(k);
+        }
+    }
+    out
+}
+
+/// The keys an object may have: the common ones and its shape's (every shape key when the shape is unknown).
+pub fn object_keys(o: &Val) -> Result<Vec<&'static str>> {
+    let mut keys = vec!["sphere", "model", "shape", "patches", "material", "name", "at", "rotate", "scale", "deform", "epsilon"];
+    if let Some(shape) = o.get("shape")? {
+        let known = if shape.is_keyword() { ShapeKind::named(shape.kw()?) } else { None };
+        keys.extend(known.map_or_else(all_shape_keys, |k| k.keys().to_vec()));
+    }
+    Ok(keys)
+}
